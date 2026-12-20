@@ -17,7 +17,6 @@ object AppPreferenceKeys {
     val KEY_MAP_PERSPECTIVE = stringPreferencesKey("map_perspective")
     val KEY_NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
     val KEY_NOTIFICATION_UPDATE_SECONDS = intPreferencesKey("notification_update_seconds")
-    val KEY_LOCK_LEVEL = stringPreferencesKey("lock_level")
     val KEY_FOCUS_LOCK_ENABLED = booleanPreferencesKey("focus_lock_enabled")
     val KEY_ADVANCED_LOCK_ENABLED = booleanPreferencesKey("advanced_lock_enabled")
     val KEY_FOCUS_LOCK_ALLOWED_APPS = stringPreferencesKey("focus_lock_allowed_apps")

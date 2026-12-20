@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import com.example.openflight4and.ui.theme.FlightBlack
 import com.google.maps.android.compose.CameraPositionState
 import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.GoogleMapComposable
 import com.google.maps.android.compose.MapProperties
 import com.google.maps.android.compose.MapType
 import com.google.maps.android.compose.MapUiSettings
@@ -20,7 +21,7 @@ fun RealFlightMap(
     renderMap: Boolean = true,
     isInteractive: Boolean = true,
     allowRotationGestures: Boolean = false,
-    mapContent: @Composable (() -> Unit)? = null,
+    mapContent: (@Composable @GoogleMapComposable () -> Unit)? = null,
     overlayContent: @Composable (BoxScope.() -> Unit)? = null,
     useDarkOverlay: Boolean = true
 ) {
