@@ -14,6 +14,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+      MAPS3D_API_KEY: ${{ secrets.MAPS3D_API_KEY }}
+      ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+      ADMOB_REWARDED_AD_UNIT_ID: ${{ secrets.ADMOB_REWARDED_AD_UNIT_ID }}
+      REDEEM_API_BASE_URL: ${{ secrets.REDEEM_API_BASE_URL }}
+      VERSION_API_BASE_URL: ${{ secrets.VERSION_API_BASE_URL }}
+      OPENFLIGHT_RELEASES_URL: ${{ secrets.OPENFLIGHT_RELEASES_URL }}
+      FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+      FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+      FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+      GOOGLE_SIGN_IN_SERVER_CLIENT_ID: ${{ secrets.GOOGLE_SIGN_IN_SERVER_CLIENT_ID }}
 
     steps:
       - uses: actions/checkout@v4
@@ -33,19 +45,35 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Run Unit Tests
+        id: unit_tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Upload Unit Test Report on Failure
+        if: failure() && steps.unit_tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: Run Android Lint
+        id: lint_debug
+        run: ./gradlew lintDebug
+
+      - name: Upload Lint Report on Failure
+        if: failure() && steps.lint_debug.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+          if-no-files-found: ignore
+
       - name: Build Debug APK
-        env:
-          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
-          MAPS3D_API_KEY: ${{ secrets.MAPS3D_API_KEY }}
-          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
-          ADMOB_REWARDED_AD_UNIT_ID: ${{ secrets.ADMOB_REWARDED_AD_UNIT_ID }}
-          REDEEM_API_BASE_URL: ${{ secrets.REDEEM_API_BASE_URL }}
-          VERSION_API_BASE_URL: ${{ secrets.VERSION_API_BASE_URL }}
-          OPENFLIGHT_RELEASES_URL: ${{ secrets.OPENFLIGHT_RELEASES_URL }}
-          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
-          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
-          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
-          GOOGLE_SIGN_IN_SERVER_CLIENT_ID: ${{ secrets.GOOGLE_SIGN_IN_SERVER_CLIENT_ID }}
         run: |
           test -n "$FIREBASE_API_KEY"
           test -n "$FIREBASE_APP_ID"
