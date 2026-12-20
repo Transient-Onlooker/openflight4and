@@ -16,6 +16,9 @@ interface AppRepositoryDataSource {
     fun getString(resId: Int, vararg formatArgs: Any): String
 
     val recentSessions: Flow<List<FlightSession>>
+    val totalFlights: Flow<Int>
+    val mapStyle: Flow<String>
+    val mapOverlayStyle: Flow<String>
     val currentLocation: Flow<Airport?>
     val flightTickets: Flow<Int>
     val hasCheckedInToday: Flow<Boolean>
@@ -56,14 +59,14 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
 
     val allSessions: Flow<List<FlightSession>> = flightSessionRepository.allSessions
     override val recentSessions: Flow<List<FlightSession>> = flightSessionRepository.recentSessions
-    val totalFlights: Flow<Int> = flightSessionRepository.totalFlights
+    override val totalFlights: Flow<Int> = flightSessionRepository.totalFlights
     val totalDistance: Flow<Int?> = flightSessionRepository.totalDistance
     val totalFocusMinutes: Flow<Int?> = flightSessionRepository.totalFocusMinutes
 
     val unitSystem: Flow<String> = settingsRepository.unitSystem
     val appLanguage: Flow<String> = settingsRepository.appLanguage
-    val mapStyle: Flow<String> = settingsRepository.mapStyle
-    val mapOverlayStyle: Flow<String> = settingsRepository.mapOverlayStyle
+    override val mapStyle: Flow<String> = settingsRepository.mapStyle
+    override val mapOverlayStyle: Flow<String> = settingsRepository.mapOverlayStyle
     val mapPerspective: Flow<String> = settingsRepository.mapPerspective
     val notificationsEnabled: Flow<Boolean> = settingsRepository.notificationsEnabled
     val notificationUpdateSeconds: Flow<Int> = settingsRepository.notificationUpdateSeconds

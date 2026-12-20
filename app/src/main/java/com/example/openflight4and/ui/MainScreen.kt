@@ -227,8 +227,6 @@ fun MainScreen(
                     onNavigateToHistory = { navController.navigate(Screen.History.route) },
                     onNavigateToTrend = { navController.navigate(Screen.Trend.route) },
                     onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
-                    currentAirport = uiState.currentDraft.origin,
-                    ticketBalance = ticketBalance,
                     onNavigateToTickets = { navController.navigate(Screen.Tickets.route) }
                 )
             }
