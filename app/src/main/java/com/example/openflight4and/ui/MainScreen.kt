@@ -464,11 +464,25 @@ private fun resolveNearestAirportFromDeviceLocation(
     airports: List<Airport>
 ): Airport? {
     if (airports.isEmpty()) return null
+    val hasFineLocation = ContextCompat.checkSelfPermission(
+        context,
+        android.Manifest.permission.ACCESS_FINE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    val hasCoarseLocation = ContextCompat.checkSelfPermission(
+        context,
+        android.Manifest.permission.ACCESS_COARSE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasFineLocation && !hasCoarseLocation) return null
+
     val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
     val providers = runCatching { locationManager.getProviders(true) }.getOrDefault(emptyList())
     val bestLocation = providers
         .mapNotNull { provider ->
-            runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull()
+            try {
+                locationManager.getLastKnownLocation(provider)
+            } catch (_: SecurityException) {
+                null
+            }
         }
         .maxByOrNull { location ->
             (location.time.takeIf { it > 0L } ?: 0L) + (1_000_000L - location.accuracy.toLong().coerceAtLeast(0L))
