@@ -27,6 +27,8 @@ class FakeAppRepository(
             R.string.tickets_ad_reward_unavailable -> "광고를 불러오지 못했습니다. 잠시 후 다시 시도해주세요."
             R.string.tickets_toast_redeem_success -> "비행권 ${formatArgs[0]}개가 지급되었습니다."
             R.string.repo_redeem_enter_code -> "코드를 입력해주세요."
+            R.string.message_ticket_insufficient -> "비행권이 부족합니다."
+            R.string.message_select_destination_first -> "목적지를 먼저 선택하세요."
             else -> error("Unsupported string resource id: $resId")
         }
     }
