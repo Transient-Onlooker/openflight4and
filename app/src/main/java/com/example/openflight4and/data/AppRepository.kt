@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.openflight4and.model.Airport
 import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.model.FlightTicketHistoryEntry
+import com.example.openflight4and.model.FocusLockAllowedAppEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,7 +70,9 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
     val focusLockEnabled: Flow<Boolean> = settingsRepository.focusLockEnabled
     val advancedLockEnabled: Flow<Boolean> = settingsRepository.advancedLockEnabled
     val focusLockPinEnabled: Flow<Boolean> = settingsRepository.focusLockPinEnabled
-    val focusLockAllowedApps: Flow<Set<String>> = settingsRepository.focusLockAllowedApps
+    val focusLockAllowedAppEntries: Flow<List<FocusLockAllowedAppEntry>> =
+        settingsRepository.focusLockAllowedAppEntries
+    val focusLockAllowedApps: Flow<List<String>> = settingsRepository.focusLockAllowedApps
     val focusLockTemporaryAllowedApps: Flow<Set<String>> = settingsRepository.focusLockTemporaryAllowedApps
     val focusLockTemporaryAllowedUntilMillis: Flow<Long> = settingsRepository.focusLockTemporaryAllowedUntilMillis
     val screenOrientationMode: Flow<String> = settingsRepository.screenOrientationMode
@@ -126,7 +129,11 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
         settingsRepository.setAdvancedLockEnabled(enabled)
     }
 
-    suspend fun setFocusLockAllowedApps(packages: Set<String>) {
+    suspend fun setFocusLockAllowedAppEntries(entries: List<FocusLockAllowedAppEntry>) {
+        settingsRepository.setFocusLockAllowedAppEntries(entries)
+    }
+
+    suspend fun setFocusLockAllowedApps(packages: Collection<String>) {
         settingsRepository.setFocusLockAllowedApps(packages)
     }
 

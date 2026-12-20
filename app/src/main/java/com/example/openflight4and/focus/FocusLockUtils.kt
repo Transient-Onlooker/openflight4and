@@ -25,7 +25,7 @@ object FocusLockUtils {
     private const val AndroidDocumentsUiPackageName = "com.android.documentsui"
     private const val GoogleDocumentsUiPackageName = "com.google.android.documentsui"
 
-    fun getDefaultAllowedPackages(context: Context): Set<String> {
+    fun getDefaultAllowedPackages(context: Context): List<String> {
         val packageNames = linkedSetOf<String>()
 
         resolveSettingsPackage(context)?.let(packageNames::add)
@@ -34,7 +34,6 @@ object FocusLockUtils {
 
         return packageNames
             .filter { it.isNotBlank() && it != context.packageName }
-            .toSet()
     }
 
     private fun resolveSettingsPackage(context: Context): String? {
@@ -94,7 +93,7 @@ object FocusLockUtils {
 
     fun shouldHideAllowedAppInUi(
         packageName: String,
-        selectedPackages: Set<String>,
+        selectedPackages: Collection<String>,
         selfPackageName: String,
         applicationId: String
     ): Boolean {

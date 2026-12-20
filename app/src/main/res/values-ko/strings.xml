@@ -115,6 +115,15 @@
     <string name="settings_focus_lock_allowed_apps_dialog_none">실행 가능한 앱을 찾지 못했습니다.</string>
     <string name="settings_focus_lock_allowed_apps_dialog_search_placeholder">앱 검색</string>
     <string name="settings_focus_lock_allowed_apps_dialog_search_empty">검색 결과가 없습니다.</string>
+    <string name="settings_focus_lock_allowed_apps_tab_select">앱 선택</string>
+    <string name="settings_focus_lock_allowed_apps_tab_organize">순서·카테고리</string>
+    <string name="settings_focus_lock_allowed_apps_organize_empty">허용 앱을 먼저 선택하면 순서와 카테고리를 정리할 수 있습니다.</string>
+    <string name="settings_focus_lock_allowed_apps_category_uncategorized">미분류</string>
+    <string name="settings_focus_lock_allowed_apps_category_dialog_title">카테고리 설정</string>
+    <string name="settings_focus_lock_allowed_apps_category_placeholder">카테고리 이름 (예: 학습, 업무)</string>
+    <string name="settings_focus_lock_allowed_apps_category_clear">미분류로 변경</string>
+    <string name="settings_focus_lock_allowed_apps_move_up">위로 이동</string>
+    <string name="settings_focus_lock_allowed_apps_move_down">아래로 이동</string>
     <string name="settings_restart_app_title">앱 재시작하기</string>
     <string name="settings_restart_app_description">현재 비행은 유지한 채 앱 UI와 내부 리소스만 다시 불러옵니다.</string>
     <string name="settings_restart_app_confirm_message">앱 UI와 내부 리소스를 다시 시작합니다. 진행 중인 비행은 그대로 이어집니다.</string>
@@ -341,6 +350,7 @@
     <string name="focus_lock_overlay_flight_summary_elapsed_format">출발: %1$s\n도착: %2$s\n지난 시간: %3$s</string>
     <string name="focus_lock_overlay_button">비행으로 돌아가기</string>
     <string name="focus_lock_overlay_allowed_apps_title">허용 앱</string>
+    <string name="focus_lock_overlay_category_uncategorized">기타</string>
 
     <!-- Notifications -->
     <string name="flight_notification_preparing">비행 준비 중...</string>

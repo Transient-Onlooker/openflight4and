@@ -11,6 +11,7 @@ import com.example.openflight4and.data.AccountState
 import com.example.openflight4and.data.AppRepository
 import com.example.openflight4and.model.FlightBackgroundSound
 import com.example.openflight4and.model.FlightTimeDisplayMode
+import com.example.openflight4and.model.FocusLockAllowedAppEntry
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -34,10 +35,13 @@ data class SettingsUiState(
     val focusLockEnabled: Boolean = false,
     val advancedLockEnabled: Boolean = false,
     val focusLockPinEnabled: Boolean = false,
-    val focusLockAllowedPackages: Set<String> = emptySet(),
+    val focusLockAllowedAppEntries: List<FocusLockAllowedAppEntry> = emptyList(),
     val screenOrientationMode: String = "auto",
     val isSigningIn: Boolean = false
-)
+) {
+    val focusLockAllowedPackages: List<String>
+        get() = focusLockAllowedAppEntries.map { it.packageName }
+}
 
 sealed interface SettingsEvent {
     data class ShowToast(val message: String) : SettingsEvent
@@ -68,7 +72,7 @@ class SettingsViewModel(
                 repository.focusLockEnabled,
                 repository.advancedLockEnabled,
                 repository.focusLockPinEnabled,
-                repository.focusLockAllowedApps,
+                repository.focusLockAllowedAppEntries,
                 repository.screenOrientationMode
             ) { values ->
                 SettingsUiState(
@@ -85,7 +89,8 @@ class SettingsViewModel(
                     focusLockEnabled = values[10] as Boolean,
                     advancedLockEnabled = values[11] as Boolean,
                     focusLockPinEnabled = values[12] as Boolean,
-                    focusLockAllowedPackages = (values[13] as? Set<*>)?.filterIsInstance<String>()?.toSet() ?: emptySet(),
+                    focusLockAllowedAppEntries =
+                        (values[13] as? List<*>)?.filterIsInstance<FocusLockAllowedAppEntry>() ?: emptyList(),
                     screenOrientationMode = values[14] as String,
                     isSigningIn = _uiState.value.isSigningIn
                 )
@@ -129,6 +134,12 @@ class SettingsViewModel(
                     repository.getString(R.string.settings_account_sync_done)
                 )
             )
+        }
+    }
+
+    fun saveFocusLockAllowedAppEntries(entries: List<FocusLockAllowedAppEntry>) {
+        viewModelScope.launch {
+            repository.setFocusLockAllowedAppEntries(entries)
         }
     }
 

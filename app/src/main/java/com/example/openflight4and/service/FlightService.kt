@@ -19,6 +19,7 @@ import com.example.openflight4and.focus.FocusLockUtils
 import com.example.openflight4and.model.Airport
 import com.example.openflight4and.model.FlightBackgroundSound
 import com.example.openflight4and.model.FlightTimeDisplayMode
+import com.example.openflight4and.model.FocusLockAllowedAppEntry
 import com.example.openflight4and.utils.FlightUtils
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
@@ -47,6 +48,7 @@ class FlightService : Service() {
     private var focusLockEnabled = false
     private var advancedLockEnabled = false
     private var focusLockAllowedPackages = defaultFocusLockAllowedPackages
+    private var focusLockAllowedAppEntries: List<FocusLockAllowedAppEntry> = emptyList()
     private var temporaryFocusLockAllowedPackages = emptySet<String>()
     private var temporaryFocusLockAllowedUntilMillis = 0L
     private var emergencyUnlockUntilMillis = 0L
@@ -270,8 +272,9 @@ class FlightService : Service() {
                 }
             }
             launch {
-                repository.focusLockAllowedApps.collect { packages ->
-                    focusLockAllowedPackages = defaultFocusLockAllowedPackages + packages
+                repository.focusLockAllowedAppEntries.collect { entries ->
+                    focusLockAllowedAppEntries = entries
+                    focusLockAllowedPackages = defaultFocusLockAllowedPackages + entries.map { it.packageName }
                 }
             }
             launch {
@@ -383,6 +386,7 @@ class FlightService : Service() {
                             elapsedSeconds = _secondsElapsed,
                             remainingSeconds = (_totalSeconds - _secondsElapsed).coerceAtLeast(0L),
                             timeDisplayMode = flightTimeDisplayMode,
+                            allowedAppEntries = focusLockAllowedAppEntries,
                             allowedPackages = focusLockAllowedPackages,
                             allowAllowedAppsLaunch = !advancedLockEnabled
                         )
