@@ -17,7 +17,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,9 +40,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -92,6 +98,8 @@ import com.example.openflight4and.focus.LaunchableApp
 import com.example.openflight4and.focus.FocusLockUtils
 import com.example.openflight4and.model.FlightBackgroundSound
 import com.example.openflight4and.model.FlightTimeDisplayMode
+import com.example.openflight4and.model.FocusLockAllowedAppEntry
+import com.example.openflight4and.model.FocusLockAllowedAppsCodec
 import com.example.openflight4and.ui.LocalAppRepository
 import com.example.openflight4and.ui.components.FlightMapBackground
 import com.example.openflight4and.ui.theme.FlightGray
@@ -180,7 +188,7 @@ fun SettingsScreen(
     val focusLockEnabled = uiState.focusLockEnabled
     val advancedLockEnabled = uiState.advancedLockEnabled
     val focusLockPinEnabled = uiState.focusLockPinEnabled
-    val focusLockAllowedPackages = uiState.focusLockAllowedPackages
+    val focusLockAllowedAppEntries = uiState.focusLockAllowedAppEntries
     val screenOrientationMode = uiState.screenOrientationMode
     val isScreenOrientationLocked = restrictInFlightSettings
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -191,7 +199,10 @@ fun SettingsScreen(
     var hasUsageAccess by remember { mutableStateOf(FocusLockUtils.hasUsageAccess(context)) }
     var canDrawOverlays by remember { mutableStateOf(FocusLockUtils.canDrawOverlays(context)) }
     var showAllowedAppsDialog by remember { mutableStateOf(false) }
-    var allowedAppsSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var allowedAppEntriesSelection by remember { mutableStateOf<List<FocusLockAllowedAppEntry>>(emptyList()) }
+    var allowedAppsDialogTab by remember { mutableStateOf(0) }
+    var categoryEditingEntry by remember { mutableStateOf<FocusLockAllowedAppEntry?>(null) }
+    var categoryEditingInput by remember { mutableStateOf("") }
     var allowedAppsQuery by remember { mutableStateOf("") }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showFocusLockUnlockDialog by remember { mutableStateOf(false) }
@@ -228,17 +239,18 @@ fun SettingsScreen(
         todayResetConfirmationDate
     )
     val protectedAllowedPackages = remember(context) {
-        FocusLockUtils.getDefaultAllowedPackages(context)
+        FocusLockUtils.getDefaultAllowedPackages(context).toSet()
     }
-    val visibleFocusLockAllowedPackages = remember(focusLockAllowedPackages, selfPackageName) {
-        focusLockAllowedPackages.filterNot { packageName ->
+    val visibleFocusLockAllowedEntries = remember(focusLockAllowedAppEntries, selfPackageName) {
+        val selectedPackageNames = focusLockAllowedAppEntries.map { it.packageName }.toSet()
+        focusLockAllowedAppEntries.filterNot { entry ->
             FocusLockUtils.shouldHideAllowedAppInUi(
-                packageName = packageName,
-                selectedPackages = focusLockAllowedPackages,
+                packageName = entry.packageName,
+                selectedPackages = selectedPackageNames,
                 selfPackageName = selfPackageName,
                 applicationId = BuildConfig.APPLICATION_ID
             )
-        }.toSet()
+        }
     }
     val titleGeneralSection = stringResource(R.string.settings_section_general)
     val titleAccountSection = stringResource(R.string.settings_section_account)
@@ -832,18 +844,19 @@ fun SettingsScreen(
                             title = titleAllowedApps,
                             description = if (restrictInFlightSettings) {
                                 stringResource(R.string.settings_focus_lock_allowed_apps_locked_inflight)
-                            } else if (visibleFocusLockAllowedPackages.isEmpty()) {
+                            } else if (visibleFocusLockAllowedEntries.isEmpty()) {
                                 stringResource(R.string.settings_focus_lock_allowed_apps_empty)
                             } else {
                                 stringResource(
                                     R.string.settings_focus_lock_allowed_apps_count,
-                                    visibleFocusLockAllowedPackages.size
+                                    visibleFocusLockAllowedEntries.size
                                 )
                             },
                             enabled = !restrictInFlightSettings,
                             onClick = {
                                 runProtectedFocusLockAction {
-                                    allowedAppsSelection = visibleFocusLockAllowedPackages
+                                    allowedAppEntriesSelection = visibleFocusLockAllowedEntries
+                                    allowedAppsDialogTab = 0
                                     allowedAppsQuery = ""
                                     showAllowedAppsDialog = true
                                     }
@@ -970,18 +983,27 @@ fun SettingsScreen(
                 else -> 2
             }
         }
-        val visibleLaunchableApps = remember(launchableApps, allowedAppsSelection, selfPackageName, appDisplayName) {
+        val selectedPackageNames = remember(allowedAppEntriesSelection) {
+            allowedAppEntriesSelection.map { it.packageName }.toSet()
+        }
+        val selectedOrderByPackage = remember(allowedAppEntriesSelection) {
+            allowedAppEntriesSelection.mapIndexed { index, entry -> entry.packageName to index }.toMap()
+        }
+        val visibleLaunchableApps = remember(launchableApps, selectedPackageNames, selfPackageName, appDisplayName) {
             launchableApps.filter { app ->
                 !FocusLockUtils.shouldHideAllowedAppInUi(
                     packageName = app.packageName,
-                    selectedPackages = allowedAppsSelection,
+                    selectedPackages = selectedPackageNames,
                     selfPackageName = selfPackageName,
                     applicationId = BuildConfig.APPLICATION_ID
                 ) &&
                     !app.label.equals(appDisplayName, ignoreCase = true)
             }
         }
-        val filteredLaunchableApps = remember(visibleLaunchableApps, allowedAppsQuery) {
+        val launchableAppsByPackage = remember(visibleLaunchableApps) {
+            visibleLaunchableApps.associateBy { it.packageName }
+        }
+        val filteredLaunchableApps = remember(visibleLaunchableApps, allowedAppsQuery, selectedOrderByPackage) {
             val normalizedQuery = allowedAppsQuery.trim()
             val apps = if (normalizedQuery.isEmpty()) {
                 visibleLaunchableApps
@@ -991,15 +1013,30 @@ fun SettingsScreen(
                 }
             }
             apps.sortedWith { left, right ->
-                val leftSelected = allowedAppsSelection.contains(left.packageName)
-                val rightSelected = allowedAppsSelection.contains(right.packageName)
+                val leftOrder = selectedOrderByPackage[left.packageName]
+                val rightOrder = selectedOrderByPackage[right.packageName]
                 when {
-                    leftSelected && !rightSelected -> -1
-                    !leftSelected && rightSelected -> 1
+                    leftOrder != null && rightOrder != null -> leftOrder.compareTo(rightOrder)
+                    leftOrder != null -> -1
+                    rightOrder != null -> 1
                     else -> appLabelCollator.compare(left.label, right.label)
                 }
             }
         }
+        val visibleSelectedEntries = remember(allowedAppEntriesSelection, selectedPackageNames, selfPackageName) {
+            allowedAppEntriesSelection.filterNot { entry ->
+                FocusLockUtils.shouldHideAllowedAppInUi(
+                    packageName = entry.packageName,
+                    selectedPackages = selectedPackageNames,
+                    selfPackageName = selfPackageName,
+                    applicationId = BuildConfig.APPLICATION_ID
+                )
+            }
+        }
+        val groupedSelectedEntries = remember(visibleSelectedEntries) {
+            FocusLockAllowedAppsCodec.groupByCategory(visibleSelectedEntries)
+        }
+        val uncategorizedLabel = stringResource(R.string.settings_focus_lock_allowed_apps_category_uncategorized)
         AlertDialog(
             onDismissRequest = { showAllowedAppsDialog = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1017,92 +1054,168 @@ fun SettingsScreen(
                             color = FlightGray
                         )
                         Spacer(modifier = Modifier.padding(top = 12.dp))
-                        OutlinedTextField(
-                            value = allowedAppsQuery,
-                            onValueChange = { allowedAppsQuery = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            placeholder = {
-                                Text(stringResource(R.string.settings_focus_lock_allowed_apps_dialog_search_placeholder))
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Search, contentDescription = null)
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedPlaceholderColor = FlightGray,
-                                unfocusedPlaceholderColor = FlightGray,
-                                focusedLeadingIconColor = FlightGray,
-                                unfocusedLeadingIconColor = FlightGray,
-                                cursorColor = MaterialTheme.colorScheme.primary
-                            )
+                        val dialogTabs = listOf(
+                            stringResource(R.string.settings_focus_lock_allowed_apps_tab_select),
+                            stringResource(R.string.settings_focus_lock_allowed_apps_tab_organize)
                         )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            dialogTabs.forEachIndexed { index, label ->
+                                SegmentedButton(
+                                    selected = allowedAppsDialogTab == index,
+                                    onClick = { allowedAppsDialogTab = index },
+                                    shape = SegmentedButtonDefaults.itemShape(
+                                        index = index,
+                                        count = dialogTabs.size
+                                    ),
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.padding(top = 12.dp))
-                        if (isLoadingLaunchableApps) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 24.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                        if (allowedAppsDialogTab == 0) {
+                            OutlinedTextField(
+                                value = allowedAppsQuery,
+                                onValueChange = { allowedAppsQuery = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                placeholder = {
+                                    Text(stringResource(R.string.settings_focus_lock_allowed_apps_dialog_search_placeholder))
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Search, contentDescription = null)
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedPlaceholderColor = FlightGray,
+                                    unfocusedPlaceholderColor = FlightGray,
+                                    focusedLeadingIconColor = FlightGray,
+                                    unfocusedLeadingIconColor = FlightGray,
+                                    cursorColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                            Spacer(modifier = Modifier.padding(top = 12.dp))
+                            if (isLoadingLaunchableApps) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Loading apps...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FlightGray
+                                    )
+                                }
+                            } else if (visibleLaunchableApps.isEmpty()) {
                                 Text(
-                                    text = "Loading apps...",
+                                    text = stringResource(R.string.settings_focus_lock_allowed_apps_dialog_none),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = FlightGray
                                 )
-                            }
-                        } else if (visibleLaunchableApps.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.settings_focus_lock_allowed_apps_dialog_none),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = FlightGray
-                            )
-                        } else if (filteredLaunchableApps.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.settings_focus_lock_allowed_apps_dialog_search_empty),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = FlightGray
-                            )
-                        } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(allowedAppsGridColumns),
-                                modifier = Modifier.heightIn(max = 360.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                items(filteredLaunchableApps, key = { it.packageName }) { app ->
-                                    val checked = allowedAppsSelection.contains(app.packageName)
-                                    AllowedAppItem(
-                                        app = app,
-                                        checked = checked,
-                                        onToggle = { isChecked ->
-                                            if (!isChecked && app.packageName in protectedAllowedPackages) {
-                                                protectedAllowedAppPendingRemoval = app
-                                                protectedAllowedAppRemovalConfirmCount = 0
-                                            } else {
-                                                allowedAppsSelection =
-                                                    if (isChecked) {
-                                                        val nextSelection = allowedAppsSelection + app.packageName
-                                                        if (app.packageName == FocusLockUtils.GeminiPackageName) {
-                                                            nextSelection + FocusLockUtils.GoogleAppPackageName
-                                                        } else {
-                                                            nextSelection
-                                                        }
-                                                    } else {
-                                                        val nextSelection = allowedAppsSelection - app.packageName
-                                                        if (app.packageName == FocusLockUtils.GeminiPackageName) {
-                                                            nextSelection - FocusLockUtils.GoogleAppPackageName
-                                                        } else {
-                                                            nextSelection
-                                                        }
-                                                    }
+                            } else if (filteredLaunchableApps.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.settings_focus_lock_allowed_apps_dialog_search_empty),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FlightGray
+                                )
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(allowedAppsGridColumns),
+                                    modifier = Modifier.heightIn(max = 360.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(filteredLaunchableApps, key = { it.packageName }) { app ->
+                                        val checked = selectedPackageNames.contains(app.packageName)
+                                        AllowedAppItem(
+                                            app = app,
+                                            checked = checked,
+                                            onToggle = { isChecked ->
+                                                if (!isChecked && app.packageName in protectedAllowedPackages) {
+                                                    protectedAllowedAppPendingRemoval = app
+                                                    protectedAllowedAppRemovalConfirmCount = 0
+                                                } else {
+                                                    allowedAppEntriesSelection =
+                                                        FocusLockAllowedAppsCodec.togglePackage(
+                                                            entries = allowedAppEntriesSelection,
+                                                            packageName = app.packageName,
+                                                            enabled = isChecked
+                                                        )
+                                                }
                                             }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            if (visibleSelectedEntries.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.settings_focus_lock_allowed_apps_organize_empty),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FlightGray
+                                )
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 400.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    groupedSelectedEntries.forEach { (category, groupEntries) ->
+                                        item(key = "header_${category.ifEmpty { "_uncategorized_" }}") {
+                                            Text(
+                                                text = category.ifEmpty { uncategorizedLabel },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                            )
                                         }
-                                    )
+                                        itemsIndexed(
+                                            items = groupEntries,
+                                            key = { _, entry -> "organize_${entry.packageName}" }
+                                        ) { index, entry ->
+                                            val appInfo = launchableAppsByPackage[entry.packageName]
+                                            AllowedAppOrganizeRow(
+                                                label = appInfo?.label ?: entry.packageName,
+                                                icon = appInfo?.icon,
+                                                categoryLabel = entry.category.ifEmpty { uncategorizedLabel },
+                                                canMoveUp = index > 0,
+                                                canMoveDown = index < groupEntries.lastIndex,
+                                                onEditCategory = {
+                                                    categoryEditingEntry = entry
+                                                    categoryEditingInput = entry.category
+                                                },
+                                                onMoveUp = {
+                                                    allowedAppEntriesSelection =
+                                                        FocusLockAllowedAppsCodec.moveWithinCategory(
+                                                            entries = allowedAppEntriesSelection,
+                                                            packageName = entry.packageName,
+                                                            delta = -1
+                                                        )
+                                                },
+                                                onMoveDown = {
+                                                    allowedAppEntriesSelection =
+                                                        FocusLockAllowedAppsCodec.moveWithinCategory(
+                                                            entries = allowedAppEntriesSelection,
+                                                            packageName = entry.packageName,
+                                                            delta = 1
+                                                        )
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1112,9 +1225,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        scope.launch {
-                            repository.setFocusLockAllowedApps(allowedAppsSelection)
-                        }
+                        viewModel.saveFocusLockAllowedAppEntries(allowedAppEntriesSelection)
                         showAllowedAppsDialog = false
                     }
                 ) {
@@ -1126,6 +1237,34 @@ fun SettingsScreen(
                     Text(stringResource(R.string.action_cancel))
                 }
             }
+        )
+    }
+
+    categoryEditingEntry?.let { editingEntry ->
+        val existingCategories = remember(allowedAppEntriesSelection) {
+            FocusLockAllowedAppsCodec.existingCategories(allowedAppEntriesSelection)
+        }
+        AllowedAppCategoryDialog(
+            categoryInput = categoryEditingInput,
+            existingCategories = existingCategories,
+            onCategoryInputChange = { categoryEditingInput = it },
+            onClearCategory = {
+                allowedAppEntriesSelection = FocusLockAllowedAppsCodec.updateCategory(
+                    entries = allowedAppEntriesSelection,
+                    packageName = editingEntry.packageName,
+                    category = FocusLockAllowedAppEntry.DEFAULT_CATEGORY
+                )
+                categoryEditingEntry = null
+            },
+            onConfirm = {
+                allowedAppEntriesSelection = FocusLockAllowedAppsCodec.updateCategory(
+                    entries = allowedAppEntriesSelection,
+                    packageName = editingEntry.packageName,
+                    category = categoryEditingInput
+                )
+                categoryEditingEntry = null
+            },
+            onDismiss = { categoryEditingEntry = null }
         )
     }
 
@@ -1436,7 +1575,11 @@ fun SettingsScreen(
                         protectedAllowedAppRemovalConfirmCount += 1
                         if (protectedAllowedAppRemovalConfirmCount >= 3) {
                             protectedAllowedAppPendingRemoval?.packageName?.let { packageName ->
-                                allowedAppsSelection = allowedAppsSelection - packageName
+                                allowedAppEntriesSelection = FocusLockAllowedAppsCodec.togglePackage(
+                                    entries = allowedAppEntriesSelection,
+                                    packageName = packageName,
+                                    enabled = false
+                                )
                             }
                             protectedAllowedAppPendingRemoval = null
                             protectedAllowedAppRemovalConfirmCount = 0
@@ -1997,6 +2140,147 @@ private fun AllowedAppItem(
             )
         }
     }
+}
+
+@Composable
+private fun AllowedAppOrganizeRow(
+    label: String,
+    icon: android.graphics.drawable.Drawable?,
+    categoryLabel: String,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onEditCategory: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = 0.06f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (icon != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            android.widget.ImageView(ctx).apply {
+                                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                                setPadding(4, 4, 4, 4)
+                            }
+                        },
+                        update = { imageView ->
+                            imageView.setImageDrawable(icon)
+                        }
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onEditCategory,
+                    label = {
+                        Text(
+                            text = categoryLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+            }
+            Row {
+                IconButton(onClick = onMoveUp, enabled = canMoveUp) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = stringResource(R.string.settings_focus_lock_allowed_apps_move_up)
+                    )
+                }
+                IconButton(onClick = onMoveDown, enabled = canMoveDown) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.settings_focus_lock_allowed_apps_move_down)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AllowedAppCategoryDialog(
+    categoryInput: String,
+    existingCategories: List<String>,
+    onCategoryInputChange: (String) -> Unit,
+    onClearCategory: () -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_focus_lock_allowed_apps_category_dialog_title)) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = categoryInput,
+                    onValueChange = onCategoryInputChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = {
+                        Text(stringResource(R.string.settings_focus_lock_allowed_apps_category_placeholder))
+                    },
+                    shape = RoundedCornerShape(14.dp)
+                )
+                if (existingCategories.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        existingCategories.forEach { category ->
+                            FilterChip(
+                                selected = categoryInput.trim() == category,
+                                onClick = { onCategoryInputChange(category) },
+                                label = { Text(category) }
+                            )
+                        }
+                    }
+                }
+                TextButton(onClick = onClearCategory) {
+                    Text(stringResource(R.string.settings_focus_lock_allowed_apps_category_clear))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.action_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }
 
 @Composable

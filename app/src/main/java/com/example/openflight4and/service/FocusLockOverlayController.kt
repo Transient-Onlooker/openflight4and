@@ -18,6 +18,8 @@ import com.example.openflight4and.MainActivity
 import com.example.openflight4and.R
 import com.example.openflight4and.focus.FocusLockUtils
 import com.example.openflight4and.model.FlightTimeDisplayMode
+import com.example.openflight4and.model.FocusLockAllowedAppEntry
+import com.example.openflight4and.model.FocusLockAllowedAppsCodec
 import com.example.openflight4and.utils.FlightUtils
 
 private const val FocusLockPanelCornerRadius = 42f
@@ -54,6 +56,7 @@ class FocusLockOverlayController(
         elapsedSeconds: Long,
         remainingSeconds: Long,
         timeDisplayMode: String,
+        allowedAppEntries: List<FocusLockAllowedAppEntry> = emptyList(),
         allowedPackages: Collection<String> = emptyList(),
         allowAllowedAppsLaunch: Boolean = true
     ) {
@@ -146,13 +149,21 @@ class FocusLockOverlayController(
             }
         }
 
-        val allowedApps = allowedPackages
-            .filter { packageName -> packageName != context.packageName }
-            .filter { packageName ->
-                !(FocusLockUtils.GeminiPackageName in allowedPackages &&
-                    packageName == FocusLockUtils.GoogleAppPackageName)
+        val sourceEntries = if (allowedAppEntries.isNotEmpty()) {
+            allowedAppEntries
+        } else {
+            allowedPackages.map { FocusLockAllowedAppEntry(it) }
+        }
+        val sourcePackageNames = sourceEntries.map { it.packageName }.toSet()
+        val allowedApps = sourceEntries
+            .filter { entry -> entry.packageName != context.packageName }
+            .filter { entry ->
+                !(FocusLockUtils.GeminiPackageName in sourcePackageNames &&
+                    entry.packageName == FocusLockUtils.GoogleAppPackageName)
             }
-            .mapNotNull { packageName ->
+            .distinctBy { it.packageName }
+            .mapNotNull { entry ->
+                val packageName = entry.packageName
                 val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return@mapNotNull null
                 val icon = runCatching {
                     context.packageManager.getApplicationIcon(packageName)
@@ -162,10 +173,14 @@ class FocusLockOverlayController(
                         context.packageManager.getApplicationInfo(packageName, 0)
                     ).toString()
                 }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                FocusLockAllowedApp(packageName, label, icon, launchIntent)
+                FocusLockAllowedApp(packageName, label, icon, launchIntent, entry.category.trim())
             }
-            .distinctBy { it.packageName }
-            .sortedBy { it.label.lowercase() }
+
+        val allowedAppsByPackage = allowedApps.associateBy { it.packageName }
+        val groupedAllowedEntries = FocusLockAllowedAppsCodec.groupByCategory(
+            allowedApps.map { FocusLockAllowedAppEntry(it.packageName, it.category) }
+        )
+        val hasNamedCategories = groupedAllowedEntries.any { (category, _) -> category.isNotEmpty() }
 
         val allowedAppsTitle = TextView(context).apply {
             text = context.getString(R.string.focus_lock_overlay_allowed_apps_title)
@@ -175,12 +190,26 @@ class FocusLockOverlayController(
             setPadding(0, 36, 0, 20)
         }
 
-        val allowedAppsGrid = GridLayout(context).apply {
-            columnCount = FocusLockAllowedAppsColumns
-            rowCount = ((allowedApps.size + FocusLockAllowedAppsColumns - 1) / FocusLockAllowedAppsColumns).coerceAtLeast(1)
-            useDefaultMargins = true
-            alignmentMode = GridLayout.ALIGN_BOUNDS
-            setPadding(0, FocusLockAllowedAppsGridTopPadding, 0, FocusLockAllowedAppsGridBottomPadding)
+        fun createAllowedAppsGrid(apps: List<FocusLockAllowedApp>, createCell: (FocusLockAllowedApp) -> View): GridLayout {
+            return GridLayout(context).apply {
+                columnCount = FocusLockAllowedAppsColumns
+                rowCount = ((apps.size + FocusLockAllowedAppsColumns - 1) / FocusLockAllowedAppsColumns).coerceAtLeast(1)
+                useDefaultMargins = true
+                alignmentMode = GridLayout.ALIGN_BOUNDS
+                setPadding(0, FocusLockAllowedAppsGridTopPadding, 0, FocusLockAllowedAppsGridBottomPadding)
+                apps.forEachIndexed { index, app ->
+                    addView(
+                        createCell(app),
+                        GridLayout.LayoutParams(
+                            GridLayout.spec(index / FocusLockAllowedAppsColumns, 1f),
+                            GridLayout.spec(index % FocusLockAllowedAppsColumns, 1f)
+                        ).apply {
+                            width = 0
+                            setGravity(Gravity.FILL_HORIZONTAL)
+                        }
+                    )
+                }
+            }
         }
 
         fun createAllowedAppCell(app: FocusLockAllowedApp): View {
@@ -240,25 +269,43 @@ class FocusLockOverlayController(
         panel.addView(button)
         if (allowAllowedAppsLaunch && allowedApps.isNotEmpty()) {
             panel.addView(allowedAppsTitle)
-            allowedApps.forEachIndexed { index, app ->
-                allowedAppsGrid.addView(
-                    createAllowedAppCell(app),
-                    GridLayout.LayoutParams(
-                        GridLayout.spec(index / FocusLockAllowedAppsColumns, 1f),
-                        GridLayout.spec(index % FocusLockAllowedAppsColumns, 1f)
-                    ).apply {
-                        width = 0
-                        setGravity(Gravity.FILL_HORIZONTAL)
+            if (!hasNamedCategories) {
+                panel.addView(
+                    createAllowedAppsGrid(allowedApps, ::createAllowedAppCell),
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            } else {
+                groupedAllowedEntries.forEach { (category, entriesInCategory) ->
+                    val categoryApps = entriesInCategory.mapNotNull { allowedAppsByPackage[it.packageName] }
+                    if (categoryApps.isEmpty()) return@forEach
+                    val categoryLabel = TextView(context).apply {
+                        text = category.ifEmpty {
+                            context.getString(R.string.focus_lock_overlay_category_uncategorized)
+                        }
+                        textSize = 14f
+                        setTextColor(0xFFB8B8B8.toInt())
+                        gravity = Gravity.START
+                        setPadding(8, 20, 8, 6)
                     }
-                )
+                    panel.addView(
+                        categoryLabel,
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                    )
+                    panel.addView(
+                        createAllowedAppsGrid(categoryApps, ::createAllowedAppCell),
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                    )
+                }
             }
-            panel.addView(
-                allowedAppsGrid,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
         }
 
         panelScroll.addView(
@@ -347,5 +394,6 @@ private data class FocusLockAllowedApp(
     val packageName: String,
     val label: String,
     val icon: android.graphics.drawable.Drawable,
-    val launchIntent: Intent
+    val launchIntent: Intent,
+    val category: String
 )

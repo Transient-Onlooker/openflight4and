@@ -8,6 +8,8 @@ import com.example.openflight4and.focus.FocusLockUtils
 import com.example.openflight4and.model.Airport
 import com.example.openflight4and.model.FlightBackgroundSound
 import com.example.openflight4and.model.FlightTimeDisplayMode
+import com.example.openflight4and.model.FocusLockAllowedAppEntry
+import com.example.openflight4and.model.FocusLockAllowedAppsCodec
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
@@ -40,18 +42,23 @@ class SettingsRepository(
         !preferences[AppPreferenceKeys.KEY_FOCUS_LOCK_PIN_HASH].isNullOrBlank() &&
             !preferences[AppPreferenceKeys.KEY_FOCUS_LOCK_PIN_SALT].isNullOrBlank()
     }
-    val focusLockAllowedApps: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+    val focusLockAllowedAppEntries: Flow<List<FocusLockAllowedAppEntry>> = context.dataStore.data.map { preferences ->
         val json = preferences[AppPreferenceKeys.KEY_FOCUS_LOCK_ALLOWED_APPS]
-        if (json.isNullOrBlank()) {
-            normalizeFocusLockAllowedApps(FocusLockUtils.getDefaultAllowedPackages(context))
-        } else {
-            runCatching {
-                normalizeFocusLockAllowedApps(Json.decodeFromString<List<String>>(json).toSet())
-            }.getOrElse {
-                reportDataError("Failed to decode focus lock allowed apps", it)
-                normalizeFocusLockAllowedApps(emptySet())
-            }
+        val decodedEntries = runCatching {
+            FocusLockAllowedAppsCodec.decode(json)
+        }.getOrElse {
+            reportDataError("Failed to decode focus lock allowed apps", it)
+            emptyList()
         }
+        val baseEntries = decodedEntries
+            ?: FocusLockUtils.getDefaultAllowedPackages(context).map { FocusLockAllowedAppEntry(it) }
+        FocusLockAllowedAppsCodec.normalize(
+            entries = baseEntries,
+            selfPackageName = context.packageName
+        )
+    }
+    val focusLockAllowedApps: Flow<List<String>> = focusLockAllowedAppEntries.map { entries ->
+        entries.map { it.packageName }
     }
     val focusLockTemporaryAllowedApps: Flow<Set<String>> = context.dataStore.data.map { preferences ->
         val activeUntil = preferences[AppPreferenceKeys.KEY_FOCUS_LOCK_TEMPORARY_ALLOWED_UNTIL] ?: 0L
@@ -151,11 +158,19 @@ class SettingsRepository(
         context.dataStore.edit { it[AppPreferenceKeys.KEY_ADVANCED_LOCK_ENABLED] = enabled }
     }
 
-    suspend fun setFocusLockAllowedApps(packages: Set<String>) {
+    suspend fun setFocusLockAllowedAppEntries(entries: List<FocusLockAllowedAppEntry>) {
+        val normalized = FocusLockAllowedAppsCodec.normalize(
+            entries = entries,
+            selfPackageName = context.packageName
+        )
         context.dataStore.edit { preferences ->
             preferences[AppPreferenceKeys.KEY_FOCUS_LOCK_ALLOWED_APPS] =
-                Json.encodeToString(normalizeFocusLockAllowedApps(packages).sorted())
+                FocusLockAllowedAppsCodec.encode(normalized)
         }
+    }
+
+    suspend fun setFocusLockAllowedApps(packages: Collection<String>) {
+        setFocusLockAllowedAppEntries(packages.map { FocusLockAllowedAppEntry(it) })
     }
 
     suspend fun allowTemporaryFocusLockPackages(packages: Set<String>, activeUntilMillis: Long) {
@@ -168,10 +183,6 @@ class SettingsRepository(
                 Json.encodeToString(normalizedPackages.sorted())
             preferences[AppPreferenceKeys.KEY_FOCUS_LOCK_TEMPORARY_ALLOWED_UNTIL] = activeUntilMillis
         }
-    }
-
-    private fun normalizeFocusLockAllowedApps(packages: Set<String>): Set<String> {
-        return FocusLockUtils.normalizeAllowedPackages(context, packages)
     }
 
     suspend fun setFocusLockPin(pin: String) {
