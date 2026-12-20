@@ -34,6 +34,9 @@ class FakeAppRepository(
     }
 
     override val recentSessions = MutableStateFlow<List<FlightSession>>(emptyList())
+    override val totalFlights = MutableStateFlow(0)
+    override val mapStyle = MutableStateFlow("standard")
+    override val mapOverlayStyle = MutableStateFlow("dark")
     override val currentLocation = MutableStateFlow<Airport?>(null)
     override val flightTickets = MutableStateFlow(0)
     override val hasCheckedInToday = MutableStateFlow(false)

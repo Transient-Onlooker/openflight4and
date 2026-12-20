@@ -1,6 +1,5 @@
 package com.example.openflight4and.ui.home
 
-import android.app.Application
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,17 +14,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,18 +33,18 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.openflight4and.R
-import com.example.openflight4and.model.Airport
+import com.example.openflight4and.ui.LocalAppRepository
 import com.example.openflight4and.ui.components.GlassPanel
+import com.example.openflight4and.ui.components.MapOverlayPalette
 import com.example.openflight4and.ui.components.RealFlightMap
 import com.example.openflight4and.ui.components.rememberMapOverlayPalette
 import com.google.android.gms.maps.model.CameraPosition
@@ -63,7 +63,7 @@ private val HomeTicketPanelSpacing = 10.dp
 private val HomeLandscapePanelSpacing = 20.dp
 private val HomeLandscapeMenuWidth = 340.dp
 private val HomeLandscapeStartButtonMaxWidth = 260.dp
-private val HomeButtonShape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+private val HomeButtonShape = RoundedCornerShape(12.dp)
 private val HomeMenuItemHorizontalPadding = 20.dp
 private val HomeMenuItemVerticalPadding = 16.dp
 private val HomeMenuItemIconSize = 24.dp
@@ -76,14 +76,12 @@ fun HomeScreen(
     onNavigateToHistory: () -> Unit,
     onNavigateToTrend: () -> Unit,
     onNavigateToSettings: () -> Unit,
-    currentAirport: Airport,
-    ticketBalance: Int,
     onNavigateToTickets: () -> Unit
 ) {
-    val context = LocalContext.current
+    val repository = LocalAppRepository.current
     val configuration = LocalConfiguration.current
     val viewModel: HomeViewModel = viewModel(
-        factory = HomeViewModel.Factory(context.applicationContext as Application)
+        factory = HomeViewModel.Factory(repository)
     )
     val uiState by viewModel.uiState.collectAsState()
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
@@ -97,6 +95,7 @@ fun HomeScreen(
     val labelTrends = stringResource(R.string.home_trends)
     val labelSettings = stringResource(R.string.home_settings)
 
+    val currentAirport = uiState.currentAirport
     val cameraPositionState = rememberCameraPositionState {
         position = CameraPosition.fromLatLngZoom(
             LatLng(currentAirport.latitude, currentAirport.longitude),
@@ -131,66 +130,22 @@ fun HomeScreen(
                             .weight(1f)
                             .fillMaxHeight()
                     ) {
-                        Column(
-                            modifier = Modifier.align(Alignment.TopStart)
-                        ) {
-                            Text(
-                                text = labelCurrentLocation,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = overlayPalette.secondaryText
-                            )
-                            Text(
-                                text = buildString {
-                                    append(currentAirport.cityEn.uppercase())
-                                    append(", ")
-                                    append(currentAirport.country)
-                                },
-                                style = MaterialTheme.typography.headlineLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = overlayPalette.primaryText
-                            )
-                            Text(
-                                text = labelTotalFlights,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = overlayPalette.accentText
-                            )
-                        }
+                        HomeLocationHeader(
+                            modifier = Modifier.align(Alignment.TopStart),
+                            currentLocationLabel = labelCurrentLocation,
+                            locationDisplayText = uiState.locationDisplayText,
+                            totalFlightsLabel = labelTotalFlights,
+                            locationTextStyle = MaterialTheme.typography.headlineLarge,
+                            overlayPalette = overlayPalette
+                        )
 
-                        GlassPanel(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .clickable(onClick = onNavigateToTickets),
-                            backgroundColor = Color.White.copy(alpha = HomePanelAlpha),
-                            borderColor = overlayPalette.panelBorder
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(
-                                    horizontal = HomeTicketPanelHorizontalPadding,
-                                    vertical = HomeTicketPanelVerticalPadding
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(HomeTicketPanelSpacing),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ConfirmationNumber,
-                                    contentDescription = null,
-                                    tint = Color.Black
-                                )
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = labelTickets,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.Black.copy(alpha = HomeMutedTextAlpha)
-                                    )
-                                    Text(
-                                        text = "$ticketBalance",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.Black
-                                    )
-                                }
-                            }
-                        }
+                        HomeTicketBadge(
+                            modifier = Modifier.align(Alignment.BottomStart),
+                            ticketsLabel = labelTickets,
+                            ticketBalance = uiState.ticketBalance,
+                            overlayPalette = overlayPalette,
+                            onClick = onNavigateToTickets
+                        )
                     }
 
                     GlassPanel(
@@ -207,57 +162,27 @@ fun HomeScreen(
                                 .padding(vertical = 8.dp),
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column {
-                                HomeMenuItem(
-                                    icon = Icons.Default.History,
-                                    title = labelFlightHistory,
-                                    onClick = onNavigateToHistory,
-                                    textColor = Color.Black,
-                                    iconTint = Color.White,
-                                    chevronTint = overlayPalette.secondaryText
-                                )
-                                HorizontalDivider(color = overlayPalette.divider)
-                                HomeMenuItem(
-                                    icon = Icons.Default.Timeline,
-                                    title = labelTrends,
-                                    onClick = onNavigateToTrend,
-                                    textColor = Color.Black,
-                                    iconTint = Color.White,
-                                    chevronTint = overlayPalette.secondaryText
-                                )
-                                HorizontalDivider(color = overlayPalette.divider)
-                                HomeMenuItem(
-                                    icon = Icons.Default.Settings,
-                                    title = labelSettings,
-                                    onClick = onNavigateToSettings,
-                                    textColor = Color.Black,
-                                    iconTint = Color.White,
-                                    chevronTint = overlayPalette.secondaryText
-                                )
-                            }
+                            HomeMenuList(
+                                historyLabel = labelFlightHistory,
+                                trendsLabel = labelTrends,
+                                settingsLabel = labelSettings,
+                                overlayPalette = overlayPalette,
+                                onNavigateToHistory = onNavigateToHistory,
+                                onNavigateToTrend = onNavigateToTrend,
+                                onNavigateToSettings = onNavigateToSettings
+                            )
 
                             Box(
                                 modifier = Modifier.fillMaxWidth(),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Button(
+                                HomeStartFlightButton(
+                                    label = labelStartFlight,
                                     onClick = onNavigateToNewFlight,
                                     modifier = Modifier
-                                        .widthIn(max = 260.dp)
-                                        .fillMaxWidth(),
-                                    shape = HomeButtonShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = HomeStartButtonAlpha),
-                                        contentColor = Color.Black
-                                    )
-                                ) {
-                                    Text(
-                                        text = labelStartFlight,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.Black
-                                    )
-                                }
+                                        .widthIn(max = HomeLandscapeStartButtonMaxWidth)
+                                        .fillMaxWidth()
+                                )
                             }
                         }
                     }
@@ -275,122 +200,188 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = labelCurrentLocation,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = overlayPalette.secondaryText
-                            )
-                            Text(
-                                text = buildString {
-                                    append(currentAirport.cityEn.uppercase())
-                                    append(", ")
-                                    append(currentAirport.country)
-                                },
-                                style = MaterialTheme.typography.displayMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = overlayPalette.primaryText
-                            )
-                            Text(
-                                text = labelTotalFlights,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = overlayPalette.accentText
-                            )
-                        }
+                        HomeLocationHeader(
+                            modifier = Modifier.weight(1f),
+                            currentLocationLabel = labelCurrentLocation,
+                            locationDisplayText = uiState.locationDisplayText,
+                            totalFlightsLabel = labelTotalFlights,
+                            locationTextStyle = MaterialTheme.typography.displayMedium,
+                            overlayPalette = overlayPalette
+                        )
 
-                        GlassPanel(
-                            modifier = Modifier.clickable(onClick = onNavigateToTickets),
-                            backgroundColor = Color.White.copy(alpha = HomePanelAlpha),
-                            borderColor = overlayPalette.panelBorder
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(
-                                    horizontal = HomeTicketPanelHorizontalPadding,
-                                    vertical = HomeTicketPanelVerticalPadding
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(HomeTicketPanelSpacing),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ConfirmationNumber,
-                                    contentDescription = null,
-                                    tint = Color.Black
-                                )
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = labelTickets,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.Black.copy(alpha = HomeMutedTextAlpha)
-                                    )
-                                    Text(
-                                        text = "$ticketBalance",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.Black
-                                    )
-                                }
-                            }
-                        }
+                        HomeTicketBadge(
+                            ticketsLabel = labelTickets,
+                            ticketBalance = uiState.ticketBalance,
+                            overlayPalette = overlayPalette,
+                            onClick = onNavigateToTickets
+                        )
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(HomeSectionSpacing)) {
-                        Button(
+                        HomeStartFlightButton(
+                            label = labelStartFlight,
                             onClick = onNavigateToNewFlight,
-                            modifier = Modifier
-                                .fillMaxWidth(),
-                            shape = HomeButtonShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary.copy(alpha = HomeStartButtonAlpha),
-                                contentColor = Color.Black
-                            )
-                        ) {
-                            Text(
-                                text = labelStartFlight,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.Black
-                            )
-                        }
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         GlassPanel(
                             modifier = Modifier.fillMaxWidth(),
                             backgroundColor = Color.White.copy(alpha = HomePanelAlpha),
                             borderColor = overlayPalette.panelBorder
                         ) {
-                            Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                                HomeMenuItem(
-                                    icon = Icons.Default.History,
-                                    title = labelFlightHistory,
-                                    onClick = onNavigateToHistory,
-                                    textColor = Color.Black,
-                                    iconTint = Color.White,
-                                    chevronTint = overlayPalette.secondaryText
-                                )
-                                HorizontalDivider(color = overlayPalette.divider)
-                                HomeMenuItem(
-                                    icon = Icons.Default.Timeline,
-                                    title = labelTrends,
-                                    onClick = onNavigateToTrend,
-                                    textColor = Color.Black,
-                                    iconTint = Color.White,
-                                    chevronTint = overlayPalette.secondaryText
-                                )
-                                HorizontalDivider(color = overlayPalette.divider)
-                                HomeMenuItem(
-                                    icon = Icons.Default.Settings,
-                                    title = labelSettings,
-                                    onClick = onNavigateToSettings,
-                                    textColor = Color.Black,
-                                    iconTint = Color.White,
-                                    chevronTint = overlayPalette.secondaryText
-                                )
-                            }
+                            HomeMenuList(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                historyLabel = labelFlightHistory,
+                                trendsLabel = labelTrends,
+                                settingsLabel = labelSettings,
+                                overlayPalette = overlayPalette,
+                                onNavigateToHistory = onNavigateToHistory,
+                                onNavigateToTrend = onNavigateToTrend,
+                                onNavigateToSettings = onNavigateToSettings
+                            )
                         }
                     }
                 }
             }
         }
     )
+}
+
+@Composable
+private fun HomeLocationHeader(
+    currentLocationLabel: String,
+    locationDisplayText: String,
+    totalFlightsLabel: String,
+    locationTextStyle: TextStyle,
+    overlayPalette: MapOverlayPalette,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = currentLocationLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = overlayPalette.secondaryText
+        )
+        Text(
+            text = locationDisplayText,
+            style = locationTextStyle,
+            fontWeight = FontWeight.Bold,
+            color = overlayPalette.primaryText
+        )
+        Text(
+            text = totalFlightsLabel,
+            style = MaterialTheme.typography.titleMedium,
+            color = overlayPalette.accentText
+        )
+    }
+}
+
+@Composable
+private fun HomeTicketBadge(
+    ticketsLabel: String,
+    ticketBalance: Int,
+    overlayPalette: MapOverlayPalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    GlassPanel(
+        modifier = modifier.clickable(onClick = onClick),
+        backgroundColor = Color.White.copy(alpha = HomePanelAlpha),
+        borderColor = overlayPalette.panelBorder
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = HomeTicketPanelHorizontalPadding,
+                vertical = HomeTicketPanelVerticalPadding
+            ),
+            horizontalArrangement = Arrangement.spacedBy(HomeTicketPanelSpacing),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.ConfirmationNumber,
+                contentDescription = null,
+                tint = Color.Black
+            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = ticketsLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.Black.copy(alpha = HomeMutedTextAlpha)
+                )
+                Text(
+                    text = "$ticketBalance",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.Black
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeStartFlightButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        shape = HomeButtonShape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = HomeStartButtonAlpha),
+            contentColor = Color.Black
+        )
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.Black
+        )
+    }
+}
+
+@Composable
+private fun HomeMenuList(
+    historyLabel: String,
+    trendsLabel: String,
+    settingsLabel: String,
+    overlayPalette: MapOverlayPalette,
+    onNavigateToHistory: () -> Unit,
+    onNavigateToTrend: () -> Unit,
+    onNavigateToSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        HomeMenuItem(
+            icon = Icons.Default.History,
+            title = historyLabel,
+            onClick = onNavigateToHistory,
+            textColor = Color.Black,
+            iconTint = Color.White,
+            chevronTint = overlayPalette.secondaryText
+        )
+        HorizontalDivider(color = overlayPalette.divider)
+        HomeMenuItem(
+            icon = Icons.Default.Timeline,
+            title = trendsLabel,
+            onClick = onNavigateToTrend,
+            textColor = Color.Black,
+            iconTint = Color.White,
+            chevronTint = overlayPalette.secondaryText
+        )
+        HorizontalDivider(color = overlayPalette.divider)
+        HomeMenuItem(
+            icon = Icons.Default.Settings,
+            title = settingsLabel,
+            onClick = onNavigateToSettings,
+            textColor = Color.Black,
+            iconTint = Color.White,
+            chevronTint = overlayPalette.secondaryText
+        )
+    }
 }
 
 @Composable
