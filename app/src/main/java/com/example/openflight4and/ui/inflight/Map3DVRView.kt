@@ -1,7 +1,9 @@
 package com.example.openflight4and.ui.inflight
 
+import android.annotation.SuppressLint
 import android.util.Log
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -22,48 +25,34 @@ import com.google.android.gms.maps3d.GoogleMap3D
 import com.google.android.gms.maps3d.Map3DOptions
 import com.google.android.gms.maps3d.Map3DView
 import com.google.android.gms.maps3d.OnMap3DViewReadyCallback
-import com.google.android.gms.maps3d.model.Camera
 import com.google.android.gms.maps3d.model.camera
 import com.google.android.gms.maps3d.model.latLngAltitude
 import kotlin.math.abs
 
 private const val Maps3DTag = "Map3DVRView"
-private const val Maps3DTiltDegrees = 60.0
-private const val Maps3DRangeMeters = 4500.0
-private const val Maps3DAltitudeMeters = 1200.0
-private const val Maps3DManualHeadingPerPixel = 0.18
-private const val Maps3DManualTiltPerPixel = 0.12
-private const val Maps3DMinTiltDegrees = 5.0
-private const val Maps3DMaxTiltDegrees = 88.0
 private const val Maps3DDragThresholdPixels = 0.5f
 
-private fun normalizeMaps3DHeading(bearing: Float): Double {
-    return ((bearing % 360f) + 360f).toDouble() % 360.0
+private fun applyCameraPose(
+    googleMap3D: GoogleMap3D?,
+    centerPosition: LatLng,
+    pose: Map3DCameraPose
+) {
+    googleMap3D?.setCamera(
+        camera {
+            center = latLngAltitude {
+                latitude = centerPosition.latitude
+                longitude = centerPosition.longitude
+                altitude = Map3DVRCameraMath.DEFAULT_ALTITUDE_METERS
+            }
+            heading = pose.heading
+            tilt = pose.tilt
+            roll = 0.0
+            range = pose.range
+        }
+    )
 }
 
-private fun normalizedHeadingDouble(heading: Double): Double {
-    return ((heading % 360.0) + 360.0) % 360.0
-}
-
-private fun adjustedCameraForDrag(
-    camera: Camera,
-    deltaX: Float,
-    deltaY: Float
-): Camera {
-    val currentHeading = camera.heading ?: 0.0
-    val currentTilt = camera.tilt ?: Maps3DTiltDegrees
-    val updatedHeading = normalizedHeadingDouble(currentHeading - deltaX * Maps3DManualHeadingPerPixel)
-    val updatedTilt = (currentTilt + deltaY * Maps3DManualTiltPerPixel)
-        .coerceIn(Maps3DMinTiltDegrees, Maps3DMaxTiltDegrees)
-    return camera {
-        center = camera.center
-        heading = updatedHeading
-        tilt = updatedTilt
-        roll = camera.roll ?: 0.0
-        range = camera.range ?: Maps3DRangeMeters
-    }
-}
-
+@SuppressLint("ClickableViewAccessibility")
 @Composable
 fun Map3DVRView(
     currentPosition: LatLng,
@@ -77,10 +66,17 @@ fun Map3DVRView(
     var map3D by remember { mutableStateOf<GoogleMap3D?>(null) }
     var map3DView by remember { mutableStateOf<Map3DView?>(null) }
     var isUserCameraOverride by remember { mutableStateOf(false) }
+    var cameraPose by remember {
+        mutableStateOf(Map3DVRCameraMath.trackingPoseForBearing(bearing))
+    }
+    var activePointerId by remember { mutableStateOf(MotionEvent.INVALID_POINTER_ID) }
     var lastTouchX by remember { mutableStateOf(0f) }
     var lastTouchY by remember { mutableStateOf(0f) }
+
+    val latestCurrentPosition by rememberUpdatedState(currentPosition)
+    val latestOnUserInteraction by rememberUpdatedState(onUserInteraction)
+    val latestOnMapError by rememberUpdatedState(onMapError)
     val lifecycleOwner = LocalLifecycleOwner.current
-    val normalizedHeading = remember(bearing) { normalizeMaps3DHeading(bearing) }
 
     DisposableEffect(lifecycleOwner, map3DView) {
         val view = map3DView
@@ -114,55 +110,103 @@ fun Map3DVRView(
     Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
-            factory = { context ->
+            factory = { viewContext ->
+                val initialPose = Map3DVRCameraMath.trackingPoseForBearing(bearing)
+                val density = viewContext.resources.displayMetrics.density
                 val options = Map3DOptions(
-                    centerLat = currentPosition.latitude,
-                    centerLng = currentPosition.longitude,
-                    centerAlt = Maps3DAltitudeMeters,
-                    heading = normalizedHeading,
-                    tilt = Maps3DTiltDegrees,
+                    centerLat = latestCurrentPosition.latitude,
+                    centerLng = latestCurrentPosition.longitude,
+                    centerAlt = Map3DVRCameraMath.DEFAULT_ALTITUDE_METERS,
+                    heading = initialPose.heading,
+                    tilt = initialPose.tilt,
                     roll = 0.0,
-                    range = Maps3DRangeMeters
+                    range = initialPose.range
                 )
-                Map3DView(context, options).apply {
+                val scaleGestureDetector = ScaleGestureDetector(
+                    viewContext,
+                    object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                            isUserCameraOverride = true
+                            latestOnUserInteraction()
+                            return true
+                        }
+
+                        override fun onScale(detector: ScaleGestureDetector): Boolean {
+                            val updatedPose = Map3DVRCameraMath.applyPinchZoom(
+                                pose = cameraPose,
+                                scaleFactor = detector.scaleFactor
+                            )
+                            cameraPose = updatedPose
+                            applyCameraPose(map3D, latestCurrentPosition, updatedPose)
+                            return true
+                        }
+                    }
+                )
+
+                Map3DView(viewContext, options).apply {
                     map3DView = this
                     setOnTouchListener { _, event ->
+                        scaleGestureDetector.onTouchEvent(event)
                         when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 isUserCameraOverride = true
-                                onUserInteraction()
+                                latestOnUserInteraction()
+                                activePointerId = event.getPointerId(0)
                                 lastTouchX = event.x
                                 lastTouchY = event.y
                                 true
                             }
 
-                            MotionEvent.ACTION_MOVE -> {
-                                if (event.pointerCount == 1) {
-                                    val deltaX = event.x - lastTouchX
-                                    val deltaY = event.y - lastTouchY
-                                    if (abs(deltaX) > Maps3DDragThresholdPixels || abs(deltaY) > Maps3DDragThresholdPixels) {
-                                        map3D?.getCamera()?.let { currentCamera ->
-                                            map3D?.setCamera(
-                                                adjustedCameraForDrag(
-                                                    camera = currentCamera,
-                                                    deltaX = deltaX,
-                                                    deltaY = deltaY
-                                                )
-                                            )
-                                        }
-                                        lastTouchX = event.x
-                                        lastTouchY = event.y
-                                    }
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-
                             MotionEvent.ACTION_POINTER_DOWN -> {
                                 isUserCameraOverride = true
-                                onUserInteraction()
-                                false
+                                latestOnUserInteraction()
+                                true
+                            }
+
+                            MotionEvent.ACTION_MOVE -> {
+                                if (!scaleGestureDetector.isInProgress) {
+                                    val pointerIndex = event.findPointerIndex(activePointerId)
+                                    if (pointerIndex >= 0) {
+                                        val currentX = event.getX(pointerIndex)
+                                        val currentY = event.getY(pointerIndex)
+                                        val deltaX = currentX - lastTouchX
+                                        val deltaY = currentY - lastTouchY
+                                        if (
+                                            abs(deltaX) > Maps3DDragThresholdPixels ||
+                                            abs(deltaY) > Maps3DDragThresholdPixels
+                                        ) {
+                                            val updatedPose = Map3DVRCameraMath.applyDragGesture(
+                                                pose = cameraPose,
+                                                deltaX = deltaX,
+                                                deltaY = deltaY,
+                                                density = density
+                                            )
+                                            cameraPose = updatedPose
+                                            applyCameraPose(map3D, latestCurrentPosition, updatedPose)
+                                            lastTouchX = currentX
+                                            lastTouchY = currentY
+                                        }
+                                    }
+                                }
+                                true
+                            }
+
+                            MotionEvent.ACTION_POINTER_UP -> {
+                                val liftedIndex = event.actionIndex
+                                val liftedPointerId = event.getPointerId(liftedIndex)
+                                if (liftedPointerId == activePointerId && event.pointerCount > 1) {
+                                    val newIndex = if (liftedIndex == 0) 1 else 0
+                                    activePointerId = event.getPointerId(newIndex)
+                                    lastTouchX = event.getX(newIndex)
+                                    lastTouchY = event.getY(newIndex)
+                                }
+                                true
+                            }
+
+                            MotionEvent.ACTION_UP,
+                            MotionEvent.ACTION_CANCEL -> {
+                                activePointerId = MotionEvent.INVALID_POINTER_ID
+                                true
                             }
 
                             else -> false
@@ -177,23 +221,7 @@ fun Map3DVRView(
 
                             override fun onError(error: Exception) {
                                 Log.e(Maps3DTag, "Map3D initialization failed", error)
-                                onMapError(error)
-                            }
-                        }
-                    )
-                }
-            },
-            update = { view ->
-                if (map3D == null) {
-                    view.getMap3DViewAsync(
-                        object : OnMap3DViewReadyCallback {
-                            override fun onMap3DViewReady(googleMap3D: GoogleMap3D) {
-                                map3D = googleMap3D
-                            }
-
-                            override fun onError(error: Exception) {
-                                Log.e(Maps3DTag, "Map3D update failed", error)
-                                onMapError(error)
+                                latestOnMapError(error)
                             }
                         }
                     )
@@ -212,26 +240,20 @@ fun Map3DVRView(
     LaunchedEffect(isCameraTracking) {
         if (isCameraTracking) {
             isUserCameraOverride = false
+            cameraPose = Map3DVRCameraMath.trackingPoseForBearing(bearing)
         }
     }
 
     LaunchedEffect(map3D, currentPosition, bearing, isCameraTracking, isUserCameraOverride) {
-        if (!isCameraTracking || isUserCameraOverride) {
+        val activeMap = map3D ?: return@LaunchedEffect
+        val targetPose = if (!isUserCameraOverride && isCameraTracking) {
+            Map3DVRCameraMath.trackingPoseForBearing(bearing).also { cameraPose = it }
+        } else if (isUserCameraOverride) {
+            // Keep the user's custom VR look angle/zoom while traveling with the aircraft.
+            cameraPose
+        } else {
             return@LaunchedEffect
         }
-
-        map3D?.setCamera(
-            camera {
-                center = latLngAltitude {
-                    latitude = currentPosition.latitude
-                    longitude = currentPosition.longitude
-                    altitude = Maps3DAltitudeMeters
-                }
-                heading = normalizedHeading
-                tilt = Maps3DTiltDegrees
-                roll = 0.0
-                range = Maps3DRangeMeters
-            }
-        )
+        applyCameraPose(activeMap, currentPosition, targetPose)
     }
 }
