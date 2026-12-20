@@ -339,7 +339,6 @@ class SettingsRepository(
             preferences.remove(AppPreferenceKeys.KEY_MAP_PERSPECTIVE)
             preferences.remove(AppPreferenceKeys.KEY_NOTIFICATIONS)
             preferences.remove(AppPreferenceKeys.KEY_NOTIFICATION_UPDATE_SECONDS)
-            preferences.remove(AppPreferenceKeys.KEY_LOCK_LEVEL)
             preferences.remove(AppPreferenceKeys.KEY_FOCUS_LOCK_ENABLED)
             preferences.remove(AppPreferenceKeys.KEY_ADVANCED_LOCK_ENABLED)
             preferences.remove(AppPreferenceKeys.KEY_FOCUS_LOCK_ALLOWED_APPS)

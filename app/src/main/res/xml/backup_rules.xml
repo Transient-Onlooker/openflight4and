@@ -1,3 +1,0 @@
-<full-backup-content>
-    <exclude domain="file" path="datastore/settings.preferences_pb" />
-</full-backup-content>
