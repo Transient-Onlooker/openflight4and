@@ -22,9 +22,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps3d.GoogleMap3D
-import com.google.android.gms.maps3d.Map3DOptions
+import com.google.android.gms.maps3d.Map3DInitConfig
 import com.google.android.gms.maps3d.Map3DView
 import com.google.android.gms.maps3d.OnMap3DViewReadyCallback
+import com.google.android.gms.maps3d.model.Map3DMode
 import com.google.android.gms.maps3d.model.camera
 import com.google.android.gms.maps3d.model.latLngAltitude
 import kotlin.math.abs
@@ -113,14 +114,15 @@ fun Map3DVRView(
             factory = { viewContext ->
                 val initialPose = Map3DVRCameraMath.trackingPoseForBearing(bearing)
                 val density = viewContext.resources.displayMetrics.density
-                val options = Map3DOptions(
+                val initConfig = Map3DInitConfig.create(
                     centerLat = latestCurrentPosition.latitude,
                     centerLng = latestCurrentPosition.longitude,
                     centerAlt = Map3DVRCameraMath.DEFAULT_ALTITUDE_METERS,
                     heading = initialPose.heading,
                     tilt = initialPose.tilt,
                     roll = 0.0,
-                    range = initialPose.range
+                    range = initialPose.range,
+                    mapMode = Map3DMode.HYBRID
                 )
                 val scaleGestureDetector = ScaleGestureDetector(
                     viewContext,
@@ -143,7 +145,7 @@ fun Map3DVRView(
                     }
                 )
 
-                Map3DView(viewContext, options).apply {
+                Map3DView(viewContext, initConfig).apply {
                     map3DView = this
                     setOnTouchListener { _, event ->
                         scaleGestureDetector.onTouchEvent(event)
@@ -230,6 +232,8 @@ fun Map3DVRView(
             onRelease = { view ->
                 map3D = null
                 map3DView = null
+                runCatching { view.onPause() }
+                runCatching { view.onStop() }
                 view.onDestroy()
             }
         )
