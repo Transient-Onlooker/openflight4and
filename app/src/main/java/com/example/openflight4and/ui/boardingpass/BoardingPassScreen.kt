@@ -82,7 +82,6 @@ private const val BoardingPassTearLineZigzagCount = 80
 private val BoardingPassTearDistance = 150.dp
 private const val BoardingPassRotationProgressMultiplier = 30f
 private const val BoardingPassVerticalOffsetProgressMultiplier = 50f
-private const val BoardingPassHapticSteps = 8
 private const val BoardingPassDismissTranslateX = 1000f
 private const val BoardingPassDismissTranslateY = 2000f
 private const val BoardingPassDismissRotation = -120f
@@ -169,14 +168,13 @@ fun BoardingPassScreen(
                 offsetX.snapTo(newX)
 
                 val progress = (newX / tearDistancePx).coerceIn(0f, 1f)
+                val previousProgress = tearProgress
                 tearProgress = progress
 
                 rotation.snapTo(progress * BoardingPassRotationProgressMultiplier)
                 offsetY.snapTo(progress * BoardingPassVerticalOffsetProgressMultiplier)
 
-                val currentHapticIndex = (progress * BoardingPassHapticSteps).toInt()
-                val prevHapticIndex = ((progress - 0.01f).coerceAtLeast(0f) * BoardingPassHapticSteps).toInt()
-                if (currentHapticIndex > prevHapticIndex && currentHapticIndex < BoardingPassHapticSteps) {
+                if (shouldTriggerBoardingPassHaptic(previousProgress, progress)) {
                     triggerHapticTick()
                 }
 
