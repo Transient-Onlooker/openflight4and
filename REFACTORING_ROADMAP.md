@@ -140,7 +140,11 @@
 
 ## 다음 착수 단위
 
-**R02a–b — 비행권 대기열의 소유자와 전송 완료 처리.** 작업이 발생한 계정과 작업 ID를 저장한다. 새로 추가된 내역과 귀속을 확인할 수 없는 기존 내역을 보존한다. R04a는 독립 PR로 진행할 수 있으며, R03을 시작하기 전에 서버와 앱의 잔액 계약을 확정한다.
+**R02 후속 — 계정별 잔액 분리.** 대기열 소유권과 로그인 요청의 계정 확인은 적용했다. 다음 변경은 계정별 서버 확정 잔액, 해당 계정의 미확정 변경, 비로그인 상태의 잔액을 구분한다.
+
+1. 현재 기기 공용 잔액은 출처를 추적할 수 없다. 원본 값을 보존하고 다른 계정에 자동 합산하지 않는다. 비로그인 잔액의 최초 귀속과 기존 출처 미상 값의 처리에는 별도의 정책이 필요하다.
+2. 현재 계정의 표시 잔액은 서버가 마지막으로 확인한 잔액과 해당 계정의 작업만으로 계산한다. 로그인에 성공해도 전송 대기 작업을 포함한 표시 잔액을 서버 병합 입력으로 사용하지 않는다.
+3. A → 로그아웃 → B → A 복귀 순서, 업데이트 후 남아 있는 기존 잔액, 실패한 로그인, 계정 전환 후 지연 응답을 검증한다. 이후 R03의 서버 계약과 R04의 종료·기록 시간 정책을 진행한다.
 
 ## 진행 기록
 
@@ -150,4 +154,4 @@
 | [PR #116](https://github.com/Transient-Onlooker/openflight4and/pull/116) · R01c | Worker 라우팅, SQLite 마이그레이션과 로컬 D1의 버전 조회를 검증한다. | 로컬 기본 테스트 5건과 D1 통합 테스트 1건 통과. 버전 테이블의 기준 스키마는 R09에서 정리한다. |
 | [PR #117](https://github.com/Transient-Onlooker/openflight4and/pull/117) · R02a–b 일부 | 신규 대기 이벤트의 소유자를 저장하고 확인된 작업만 제거한다. 머지 커밋 `12a8b447468ba0cd6d6646dafb36a56eb6731e7e`. | [PR CI](https://github.com/Transient-Onlooker/openflight4and/actions/runs/51895254089) 통과. 계정 전환, 전송 중 새 이벤트 추가, 201건 보존을 에뮬레이터에서 검증했다. |
 | [PR #118](https://github.com/Transient-Onlooker/openflight4and/pull/118) · R04 일부 | 단조 시계로 비행 진행을 계산한다. 머지 커밋 `724e7f8db93b1cb425b68639435dd00ccdc07bf5`. 실제 집중 시간의 기록 정책과 세션 상태 저장은 남아 있다. | [PR CI](https://github.com/Transient-Onlooker/openflight4and/actions/runs/51895525612) 통과. 가짜 시계로 지연, 배속, 일시정지, 진행 위치 이동을 검증했다. |
-| [PR #119](https://github.com/Transient-Onlooker/openflight4and/pull/119) · R02 후속 | 로그인 세션과 병합 요청의 계정 ID를 확인하고 전환 후 받은 이전 계정 응답을 무시한다. | 계정 전환 회귀 테스트 추가. PR 체크에서 Android 에뮬레이터 결과를 추적한다. |
+| [PR #119](https://github.com/Transient-Onlooker/openflight4and/pull/119) · R02 후속 | 로그인 세션과 병합 요청의 계정 ID를 확인하고 전환 후 받은 이전 계정 응답을 무시한다. 머지 커밋 `a9610bd9b824f8cfe010c2bf1a55f8590cc12ad6`. | [PR CI](https://github.com/Transient-Onlooker/openflight4and/actions/runs/51896185576) 통과. 토큰 불일치와 병합 응답 대기 중 계정 전환을 에뮬레이터에서 검증했다. |
