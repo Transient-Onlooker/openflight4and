@@ -138,22 +138,54 @@ async function handleTicketTransfer(request, env) {
   const target = await env.DB.prepare("SELECT firebase_uid FROM users WHERE user_code = ?").bind(targetUserCode).first();
   if (!target || target.firebase_uid === uid) return jsonResponse({ ok: false, error: "Invalid target user" }, 400);
 
-  const senderTickets = await ensureTicketRow(env, uid);
-  if (senderTickets.ticket_count < amount) return jsonResponse({ ok: false, error: "Not enough tickets" }, 400);
-  const receiverTickets = await ensureTicketRow(env, target.firebase_uid);
-  const senderAfter = senderTickets.ticket_count - amount;
-  const receiverAfter = receiverTickets.ticket_count + amount;
+  await ensureTicketRow(env, uid);
+  await ensureTicketRow(env, target.firebase_uid);
+  const senderUserCode = await getUserCode(env, uid);
+  // Without a caller-provided ID, retries cannot be deduplicated because each request gets a new ID.
   const clientEventId = String(body.clientEventId || crypto.randomUUID());
+  const receiverEventId = `${clientEventId}:receiver`;
 
   await env.DB.batch([
-    env.DB.prepare("UPDATE user_tickets SET ticket_count = ?, updated_at = CURRENT_TIMESTAMP WHERE firebase_uid = ?").bind(senderAfter, uid),
-    env.DB.prepare("UPDATE user_tickets SET ticket_count = ?, updated_at = CURRENT_TIMESTAMP WHERE firebase_uid = ?").bind(receiverAfter, target.firebase_uid),
-    env.DB.prepare("INSERT OR IGNORE INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, counterparty_user_code, detail) VALUES (?, 'B1', ?, ?, ?, ?, ?)")
-      .bind(uid, -amount, senderAfter, clientEventId, targetUserCode, `Transfer to ${targetUserCode}`),
-    env.DB.prepare("INSERT OR IGNORE INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, counterparty_user_code, detail) VALUES (?, 'B2', ?, ?, ?, ?, ?)")
-      .bind(target.firebase_uid, amount, receiverAfter, `${clientEventId}:receiver`, await getUserCode(env, uid), `Transfer from ${await getUserCode(env, uid)}`)
+    env.DB.prepare(
+      "INSERT INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, counterparty_user_code, detail) " +
+      "SELECT firebase_uid, 'B1', ?, ticket_count - ?, ?, ?, ? FROM user_tickets " +
+      "WHERE firebase_uid = ? AND ticket_count >= ? " +
+      "AND NOT EXISTS (SELECT 1 FROM ticket_events WHERE client_event_id IN (?, ?))"
+    ).bind(-amount, amount, clientEventId, targetUserCode, `Transfer to ${targetUserCode}`, uid, amount, clientEventId, receiverEventId),
+    env.DB.prepare(
+      "UPDATE user_tickets SET ticket_count = ticket_count - ?, updated_at = CURRENT_TIMESTAMP " +
+      "WHERE firebase_uid = ? AND changes() = 1"
+    ).bind(amount, uid),
+    env.DB.prepare(
+      "UPDATE user_tickets SET ticket_count = ticket_count + ?, updated_at = CURRENT_TIMESTAMP " +
+      "WHERE firebase_uid = ? AND changes() = 1"
+    ).bind(amount, target.firebase_uid),
+    env.DB.prepare(
+      "INSERT INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, counterparty_user_code, detail) " +
+      "SELECT ?, 'B2', ?, ticket_count, ?, ?, ? FROM user_tickets " +
+      "WHERE firebase_uid = ? AND changes() = 1 " +
+      "AND EXISTS (SELECT 1 FROM ticket_events WHERE client_event_id = ? AND firebase_uid = ? AND event_code = 'B1')"
+    ).bind(target.firebase_uid, amount, receiverEventId, senderUserCode, `Transfer from ${senderUserCode}`, target.firebase_uid, clientEventId, uid)
   ]);
-  return jsonResponse({ ok: true, ticketCount: senderAfter });
+
+  const events = await env.DB.prepare(
+    "SELECT firebase_uid, event_code, delta, client_event_id, counterparty_user_code FROM ticket_events " +
+    "WHERE client_event_id IN (?, ?)"
+  ).bind(clientEventId, receiverEventId).all();
+  const senderEvent = events.results.find((event) => event.client_event_id === clientEventId);
+  const receiverEvent = events.results.find((event) => event.client_event_id === receiverEventId);
+  if (senderEvent || receiverEvent) {
+    if (
+      senderEvent?.firebase_uid !== uid || senderEvent.event_code !== "B1" || senderEvent.delta !== -amount || senderEvent.counterparty_user_code !== targetUserCode ||
+      receiverEvent?.firebase_uid !== target.firebase_uid || receiverEvent.event_code !== "B2" || receiverEvent.delta !== amount || receiverEvent.counterparty_user_code !== senderUserCode
+    ) return jsonResponse({ ok: false, error: "Client event ID already used" }, 409);
+  }
+  const current = await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = ?").bind(uid).first();
+  if (!senderEvent) {
+    if (current.ticket_count < amount) return jsonResponse({ ok: false, error: "Not enough tickets" }, 400);
+    return jsonResponse({ ok: false, error: "Client event ID already used" }, 409);
+  }
+  return jsonResponse({ ok: true, ticketCount: current.ticket_count });
 }
 
 async function getUserCode(env, uid) {
