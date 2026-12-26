@@ -151,3 +151,4 @@
 | [PR #117](https://github.com/Transient-Onlooker/openflight4and/pull/117) · R02a–b 일부 | 신규 대기 이벤트의 소유자를 저장하고 확인된 작업만 제거한다. 머지 커밋 `12a8b447468ba0cd6d6646dafb36a56eb6731e7e`. | [PR CI](https://github.com/Transient-Onlooker/openflight4and/actions/runs/51895254089) 통과. 계정 전환, 전송 중 새 이벤트 추가, 201건 보존을 에뮬레이터에서 검증했다. |
 | [PR #118](https://github.com/Transient-Onlooker/openflight4and/pull/118) · R04 일부 | 단조 시계로 비행 진행을 계산한다. 머지 커밋 `724e7f8db93b1cb425b68639435dd00ccdc07bf5`. 실제 집중 시간의 기록 정책과 세션 상태 저장은 남아 있다. | [PR CI](https://github.com/Transient-Onlooker/openflight4and/actions/runs/51895525612) 통과. 가짜 시계로 지연, 배속, 일시정지, 진행 위치 이동을 검증했다. |
 | [PR #119](https://github.com/Transient-Onlooker/openflight4and/pull/119) · R02 후속 | 로그인 세션과 병합 요청의 계정 ID를 확인하고 전환 후 받은 이전 계정 응답을 무시한다. | 계정 전환 회귀 테스트 추가. PR 체크에서 Android 에뮬레이터 결과를 추적한다. |
+| R09a 일부 | 신규 로컬 D1용 버전 테이블 마이그레이션을 추가하고 테스트용 임시 DDL을 제거했다. 운영 스키마는 아직 비교하지 않았다. | SQLite 기본 테스트 6건, Wrangler 로컬 D1 통합 테스트 1건 통과. |
