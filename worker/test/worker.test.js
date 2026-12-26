@@ -63,17 +63,27 @@ test("migrations create the expected schema and can be reapplied locally", async
   const database = new DatabaseSync(":memory:");
   t.after(() => database.close());
 
-  for (const migration of ["0001_accounts_and_tickets.sql", "0002_ticket_event_codes.sql"]) {
+  for (const migration of ["0001_accounts_and_tickets.sql", "0002_ticket_event_codes.sql", "0003_app_versions.sql"]) {
     const sql = await readFile(new URL(`../migrations/${migration}`, import.meta.url), "utf8");
     database.exec(sql);
     database.exec(sql);
   }
 
   const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
-  assert.deepEqual(tables.map(({ name }) => name), ["ticket_events", "user_tickets", "users"]);
+  assert.deepEqual(tables.map(({ name }) => name), ["app_versions", "ticket_events", "user_tickets", "users"]);
 
   const columns = database.prepare("PRAGMA table_info(ticket_events)").all().map(({ name }) => name);
   assert.ok(columns.includes("counterparty_user_code"));
   assert.ok(columns.includes("client_created_at"));
   assert.equal(database.prepare("SELECT 1 AS value").get().value, 1);
+});
+
+test("version migration preserves an existing version table and rows", async (t) => {
+  const database = new DatabaseSync(":memory:");
+  t.after(() => database.close());
+  database.exec("CREATE TABLE app_versions (platform TEXT PRIMARY KEY, allowed_version TEXT, recent_version TEXT, updated_at TEXT)");
+  database.exec("INSERT INTO app_versions VALUES ('android', '1.0', '1.1', 'existing')");
+  const sql = await readFile(new URL("../migrations/0003_app_versions.sql", import.meta.url), "utf8");
+  database.exec(sql);
+  assert.equal(database.prepare("SELECT recent_version FROM app_versions WHERE platform = 'android'").get().recent_version, "1.1");
 });
