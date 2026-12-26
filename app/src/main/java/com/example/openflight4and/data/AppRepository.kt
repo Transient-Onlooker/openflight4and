@@ -243,6 +243,9 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
     suspend fun consumeTicketForLongFlight(flightId: String): TicketSpendResult =
         ticketRepository.consumeTicketForLongFlight(flightId)
 
+    suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult =
+        ticketRepository.consumeTicketForLongFlightLocally(flightId)
+
     override suspend fun rewardTicketsFromAd(): AdTicketRewardResult = ticketRepository.rewardTicketsFromAd()
 
     override suspend fun rewardSingleTicketFromInFlightAd(): AdTicketRewardResult =

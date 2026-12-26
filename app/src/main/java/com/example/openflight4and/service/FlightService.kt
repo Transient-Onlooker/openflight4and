@@ -41,6 +41,9 @@ class FlightService : Service() {
     private val terminalFinalizer = FlightTerminalFinalizer(serviceScope)
     private val terminalWrites = FlightTerminalWrites<Triple<Intent?, Int, Int>>(serviceScope)
     private var timerJob: Job? = null
+    private var ticketChargeJob: Job? = null
+    private var ticketChargeFlightId: String? = null
+    private var ticketChargeRetryAtMillis = 0L
     private var flightClock: FlightClock? = null
     private var terminalDecision = FlightTerminalDecision()
     private lateinit var repository: AppRepository
@@ -76,6 +79,7 @@ class FlightService : Service() {
         const val ACTION_RESUME = "resume_flight"
         private const val TAG = "FlightService"
         private const val MIN_SESSION_HISTORY_MINUTES = 10
+        private val ticketChargeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         private val defaultFocusLockAllowedPackages = setOf(
         BuildConfig.APPLICATION_ID,
@@ -185,8 +189,9 @@ class FlightService : Service() {
                 debugLog("Ignoring stop because flight already completed")
                 return START_NOT_STICKY
             }
-            timerJob?.cancel()
             flightClock?.let { _secondsElapsed = it.elapsedSeconds() }
+            requestTicketChargeIfEligible(_secondsElapsed, decision)
+            timerJob?.cancel()
             flightClock = null
             backgroundNoisePlayer.stop()
             _isRunning = false
@@ -264,6 +269,7 @@ class FlightService : Service() {
         _totalSeconds = totalSeconds
         _secondsElapsed = 0L
         _ticketCharged = false
+        ticketChargeRetryAtMillis = 0L
         _pendingJumpSeconds = null
         _isInFlightScreenVisible = false
         currentOriginIata = originIata
@@ -453,6 +459,7 @@ class FlightService : Service() {
                     _secondsElapsed = elapsed
                     publishRuntimeState()
                 }
+                requestTicketChargeIfEligible(elapsed, decision)
                 if (clock.isComplete(elapsed)) break
 
                 val now = SystemClock.elapsedRealtime()
@@ -493,6 +500,54 @@ class FlightService : Service() {
                 if (terminalDecision === decision) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun requestTicketChargeIfEligible(elapsedSeconds: Long, decision: FlightTerminalDecision) {
+        if (_totalSeconds < 600L || elapsedSeconds < 600L || _ticketCharged ||
+            (ticketChargeJob?.isActive == true && ticketChargeFlightId == currentFlightId) ||
+            SystemClock.elapsedRealtime() < ticketChargeRetryAtMillis
+        ) {
+            return
+        }
+
+        val flightId = currentFlightId
+        ticketChargeFlightId = flightId
+        ticketChargeJob = ticketChargeScope.launch {
+            try {
+                val result = repository.consumeTicketForLongFlightLocally(flightId)
+                if (result.success) {
+                    ticketChargeScope.launch {
+                        try {
+                            repository.syncPendingTicketEvents()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            Log.e(TAG, "Failed to sync ticket charge for flight $flightId", error)
+                        }
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    if (instance === this@FlightService && terminalDecision === decision && currentFlightId == flightId) {
+                        if (result.success) {
+                            _ticketCharged = true
+                            publishRuntimeState()
+                        } else {
+                            Log.w(TAG, "Ticket charge not committed for flight $flightId: ${result.message}")
+                            ticketChargeRetryAtMillis = SystemClock.elapsedRealtime() + 1000L
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (instance === this@FlightService && terminalDecision === decision && currentFlightId == flightId) {
+                        Log.e(TAG, "Failed to commit ticket charge for flight $flightId", error)
+                        ticketChargeRetryAtMillis = SystemClock.elapsedRealtime() + 1000L
+                    }
                 }
             }
         }

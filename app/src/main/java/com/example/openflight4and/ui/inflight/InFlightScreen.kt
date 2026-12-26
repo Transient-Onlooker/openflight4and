@@ -690,7 +690,7 @@ fun InFlightScreen(
     }
 
     LaunchedEffect(secondsElapsed, totalSeconds, ticketCharged) {
-        if (totalSeconds < 600 || ticketCharged || secondsElapsed < 600) {
+        if (hasServiceRuntimeState || totalSeconds < 600 || ticketCharged || secondsElapsed < 600) {
             return@LaunchedEffect
         }
 

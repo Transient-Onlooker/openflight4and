@@ -96,6 +96,13 @@ internal class TicketRepository(
     suspend fun consumeTicketForLongFlight(flightId: String): TicketSpendResult {
         require(flightId.isNotBlank()) { "flightId must not be blank" }
         syncPendingTicketEvents()
+        val result = consumeTicketForLongFlightLocally(flightId)
+        if (result.spent > 0) syncPendingTicketEvents()
+        return result
+    }
+
+    suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult {
+        require(flightId.isNotBlank()) { "flightId must not be blank" }
         var result = TicketSpendResult(success = false, spent = 0, message = context.getString(R.string.repo_ticket_insufficient))
 
         preferencesStore.edit { preferences ->
@@ -143,7 +150,6 @@ internal class TicketRepository(
                 clientEventId = flightChargeEventId(flightId)
             )
         }
-        if (result.spent > 0) syncPendingTicketEvents()
         return result
     }
 

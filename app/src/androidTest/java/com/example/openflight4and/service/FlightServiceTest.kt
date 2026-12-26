@@ -4,6 +4,9 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.datastore.preferences.core.edit
+import com.example.openflight4and.data.AppPreferenceKeys
+import com.example.openflight4and.data.dataStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -16,6 +19,72 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class FlightServiceTest {
+    @Test
+    fun serviceChargesOnceAtTenMinutesWithoutInflightScreen() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val flightId = "r05-headless-charge-flight"
+        context.dataStore.edit { preferences ->
+            preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 3
+            preferences.remove(AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS)
+            preferences.remove(AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS)
+            preferences.remove(AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID)
+            preferences.remove(AppPreferenceKeys.KEY_ACCOUNT_USER_CODE)
+        }
+        val startIntent = Intent(context, FlightService::class.java)
+            .putExtra("duration_minutes", 20)
+            .putExtra("flight_id", flightId)
+        try {
+            ContextCompat.startForegroundService(context, startIntent)
+            withTimeout(10_000) {
+                FlightService.runtimeState.first { it.isRunning && it.flightId == flightId }
+            }
+            assertFalse(FlightService.runtimeState.value.isRunning && FlightService.runtimeState.value.ticketCharged)
+            FlightService.jumpToElapsedSeconds(600)
+            withTimeout(15_000) {
+                FlightService.runtimeState.first { it.flightId == flightId && it.ticketCharged }
+            }
+            FlightService.jumpToElapsedSeconds(600)
+            kotlinx.coroutines.delay(1500)
+            assertEquals(2, context.dataStore.data.first()[AppPreferenceKeys.KEY_FLIGHT_TICKETS])
+        } finally {
+            context.stopService(Intent(context, FlightService::class.java))
+        }
+    }
+
+    @Test
+    fun chargeAt600SecondsIsCommittedWhenFlightCompletesAtSameBoundary() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val flightId = "r05-completion-boundary-charge"
+        context.dataStore.edit { preferences ->
+            preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 3
+            preferences.remove(AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS)
+            preferences.remove(AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS)
+            preferences.remove(AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID)
+            preferences.remove(AppPreferenceKeys.KEY_ACCOUNT_USER_CODE)
+        }
+        try {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, FlightService::class.java)
+                    .putExtra("duration_minutes", 10)
+                    .putExtra("flight_id", flightId)
+            )
+            withTimeout(10_000) {
+                FlightService.runtimeState.first { it.isRunning && it.flightId == flightId }
+            }
+            FlightService.jumpToElapsedSeconds(600)
+            withTimeout(10_000) {
+                FlightService.runtimeState.first { it.flightId == flightId && !it.isRunning }
+            }
+            withTimeout(5_000) {
+                while (context.dataStore.data.first()[AppPreferenceKeys.KEY_FLIGHT_TICKETS] != 2) delay(25)
+            }
+            assertEquals(2, context.dataStore.data.first()[AppPreferenceKeys.KEY_FLIGHT_TICKETS])
+        } finally {
+            context.stopService(Intent(context, FlightService::class.java))
+        }
+    }
+
     @Test
     fun repeatedStopPauseAndResumeRequestsDoNotKeepStoppedServiceAlive() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
