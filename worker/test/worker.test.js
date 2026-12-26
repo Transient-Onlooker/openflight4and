@@ -41,8 +41,42 @@ function localDatabase(database) {
       };
     },
     async batch(statements) {
-      return Promise.all(statements.map((statement) => statement.run()));
+      database.exec("BEGIN");
+      try {
+        const results = [];
+        for (const statement of statements) results.push(await statement.run());
+        database.exec("COMMIT");
+        return results;
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
     }
+  };
+}
+
+async function authenticatedTicketFixture(t, database) {
+  const { publicKey, privateKey } = await webcrypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const kid = `local-test-${crypto.randomUUID()}`;
+  const jwk = await webcrypto.subtle.exportKey("jwk", publicKey);
+  jwk.kid = kid;
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ keys: [jwk] }), {
+    headers: { "cache-control": "max-age=0" }
+  }));
+  return {
+    env: { DB: localDatabase(database), FIREBASE_PROJECT_ID: "local-test" },
+    makeRequest: async (uid, clientEventId, delta = 2) => new Request("https://worker.test/tickets/events", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${await firebaseToken(privateKey, uid, kid)}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ clientEventId, eventCode: "C", delta })
+    })
   };
 }
 
@@ -152,7 +186,7 @@ test("duplicate ticket event returns the owner's current balance and rejects ano
   const jwk = await webcrypto.subtle.exportKey("jwk", publicKey);
   jwk.kid = kid;
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ keys: [jwk] }), {
-    headers: { "cache-control": "max-age=3600" }
+    headers: { "cache-control": "max-age=0" }
   }));
 
   const env = { DB: localDatabase(database), FIREBASE_PROJECT_ID: "local-test" };
@@ -178,4 +212,50 @@ test("duplicate ticket event returns the owner's current balance and rejects ano
   assert.equal(foreignResponse.status, 409);
   assert.deepEqual(await responseBody(foreignResponse), { ok: false, error: "Client event ID already used" });
   assert.equal(database.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'other'").get().ticket_count, 7);
+});
+
+test("concurrent distinct ticket events preserve every delta", async (t) => {
+  const database = new DatabaseSync(":memory:");
+  t.after(() => database.close());
+  for (const migration of ["0001_accounts_and_tickets.sql", "0002_ticket_event_codes.sql", "0003_app_versions.sql"]) {
+    database.exec(await readFile(new URL(`../migrations/${migration}`, import.meta.url), "utf8"));
+  }
+  database.exec("INSERT INTO users (firebase_uid, user_code) VALUES ('owner', 'OF-AAAA-BBBB');");
+  const { env, makeRequest } = await authenticatedTicketFixture(t, database);
+
+  const responses = await Promise.all([1, 2, 3].map((delta) =>
+    makeRequest("owner", `distinct-${delta}`, delta).then((request) => worker.fetch(request, env))));
+
+  assert.deepEqual(responses.map((response) => response.status), [200, 200, 200]);
+  assert.equal(database.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").get().ticket_count, 6);
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE firebase_uid = 'owner'").get().count, 3);
+});
+
+test("concurrent retries apply the same ticket event only once", async (t) => {
+  const database = new DatabaseSync(":memory:");
+  t.after(() => database.close());
+  for (const migration of ["0001_accounts_and_tickets.sql", "0002_ticket_event_codes.sql", "0003_app_versions.sql"]) {
+    database.exec(await readFile(new URL(`../migrations/${migration}`, import.meta.url), "utf8"));
+  }
+  database.exec("INSERT INTO users (firebase_uid, user_code) VALUES ('owner', 'OF-AAAA-BBBB'); INSERT INTO user_tickets VALUES ('owner', 10, CURRENT_TIMESTAMP);");
+  const { env, makeRequest } = await authenticatedTicketFixture(t, database);
+  const responses = await Promise.all(Array.from({ length: 8 }, () =>
+    makeRequest("owner", "same-event", 3).then((request) => worker.fetch(request, env))));
+
+  assert.ok(responses.every((response) => response.status === 200));
+  assert.equal(database.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").get().ticket_count, 13);
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE client_event_id = 'same-event'").get().count, 1);
+});
+
+test("ticket event batch rolls back the balance when event insertion fails", async (t) => {
+  const database = new DatabaseSync(":memory:");
+  t.after(() => database.close());
+  for (const migration of ["0001_accounts_and_tickets.sql", "0002_ticket_event_codes.sql", "0003_app_versions.sql"]) {
+    database.exec(await readFile(new URL(`../migrations/${migration}`, import.meta.url), "utf8"));
+  }
+  database.exec("INSERT INTO users (firebase_uid, user_code) VALUES ('owner', 'OF-AAAA-BBBB'); INSERT INTO user_tickets VALUES ('owner', 10, CURRENT_TIMESTAMP); CREATE TRIGGER reject_ticket_event BEFORE INSERT ON ticket_events BEGIN SELECT RAISE(ABORT, 'event rejected'); END;");
+  const { env, makeRequest } = await authenticatedTicketFixture(t, database);
+  await assert.rejects(worker.fetch(await makeRequest("owner", "rejected-event", 4), env), /event rejected/);
+  assert.equal(database.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").get().ticket_count, 10);
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE client_event_id = 'rejected-event'").get().count, 0);
 });

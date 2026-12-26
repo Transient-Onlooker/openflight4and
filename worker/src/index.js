@@ -102,27 +102,29 @@ async function handleTicketEvent(request, env) {
     return jsonResponse({ ok: false, error: "Invalid ticket event" }, 400);
   }
 
-  const existing = await env.DB.prepare(
-    "SELECT firebase_uid, event_code, delta FROM ticket_events WHERE client_event_id = ?"
-  ).bind(clientEventId).first();
-  if (existing) {
-    if (existing.firebase_uid !== uid || existing.event_code !== eventCode || existing.delta !== delta) {
+  await ensureTicketRow(env, uid);
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE user_tickets SET ticket_count = MAX(0, ticket_count + ?), updated_at = CURRENT_TIMESTAMP " +
+      "WHERE firebase_uid = ? AND NOT EXISTS (SELECT 1 FROM ticket_events WHERE client_event_id = ?)"
+    ).bind(delta, uid, clientEventId),
+    env.DB.prepare(
+      "INSERT INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, detail, client_created_at) " +
+      "SELECT ?, ?, ?, ticket_count, ?, ?, ? FROM user_tickets WHERE firebase_uid = ? " +
+      "AND NOT EXISTS (SELECT 1 FROM ticket_events WHERE client_event_id = ?)"
+    ).bind(uid, eventCode, delta, clientEventId, String(body.detail || ""), safeInt(body.createdAt, 0), uid, clientEventId)
+  ]);
+  const inserted = results[1].meta?.changes ?? results[1].changes ?? 0;
+  if (inserted === 0) {
+    const existing = await env.DB.prepare(
+      "SELECT firebase_uid, event_code, delta FROM ticket_events WHERE client_event_id = ?"
+    ).bind(clientEventId).first();
+    if (!existing || existing.firebase_uid !== uid || existing.event_code !== eventCode || existing.delta !== delta) {
       return jsonResponse({ ok: false, error: "Client event ID already used" }, 409);
     }
-    const current = await ensureTicketRow(env, uid);
-    return jsonResponse({ ok: true, ticketCount: current.ticket_count });
   }
-
-  const current = await ensureTicketRow(env, uid);
-  const ticketCount = Math.max(0, current.ticket_count + delta);
-  await env.DB.batch([
-    env.DB.prepare("UPDATE user_tickets SET ticket_count = ?, updated_at = CURRENT_TIMESTAMP WHERE firebase_uid = ?")
-      .bind(ticketCount, uid),
-    env.DB.prepare(
-      "INSERT INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, detail, client_created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).bind(uid, eventCode, delta, ticketCount, clientEventId, String(body.detail || ""), safeInt(body.createdAt, 0))
-  ]);
-  return jsonResponse({ ok: true, ticketCount });
+  const current = await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = ?").bind(uid).first();
+  return jsonResponse({ ok: true, ticketCount: current.ticket_count });
 }
 
 async function handleTicketTransfer(request, env) {
@@ -186,12 +188,9 @@ async function ensureUser(env, uid) {
   if (user) return user;
   for (let i = 0; i < 8; i++) {
     const userCode = generateUserCode();
-    try {
-      await env.DB.prepare("INSERT INTO users (firebase_uid, user_code) VALUES (?, ?)").bind(uid, userCode).run();
-      return { firebase_uid: uid, user_code: userCode };
-    } catch (_) {
-      // Retry on rare user_code collision.
-    }
+    await env.DB.prepare("INSERT OR IGNORE INTO users (firebase_uid, user_code) VALUES (?, ?)").bind(uid, userCode).run();
+    user = await env.DB.prepare("SELECT firebase_uid, user_code FROM users WHERE firebase_uid = ?").bind(uid).first();
+    if (user) return user;
   }
   throw new Error("Could not generate user code");
 }
@@ -199,8 +198,8 @@ async function ensureUser(env, uid) {
 async function ensureTicketRow(env, uid) {
   let row = await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = ?").bind(uid).first();
   if (row) return row;
-  await env.DB.prepare("INSERT INTO user_tickets (firebase_uid, ticket_count) VALUES (?, 0)").bind(uid).run();
-  return { ticket_count: 0 };
+  await env.DB.prepare("INSERT OR IGNORE INTO user_tickets (firebase_uid, ticket_count) VALUES (?, 0)").bind(uid).run();
+  return await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = ?").bind(uid).first();
 }
 
 async function requireFirebaseUid(request, env) {
