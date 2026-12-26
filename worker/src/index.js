@@ -103,9 +103,15 @@ async function handleTicketEvent(request, env) {
   }
 
   const existing = await env.DB.prepare(
-    "SELECT balance_after FROM ticket_events WHERE client_event_id = ?"
+    "SELECT firebase_uid FROM ticket_events WHERE client_event_id = ?"
   ).bind(clientEventId).first();
-  if (existing) return jsonResponse({ ok: true, ticketCount: existing.balance_after });
+  if (existing) {
+    if (existing.firebase_uid !== uid) {
+      return jsonResponse({ ok: false, error: "Client event ID already used" }, 409);
+    }
+    const current = await ensureTicketRow(env, uid);
+    return jsonResponse({ ok: true, ticketCount: current.ticket_count });
+  }
 
   const current = await ensureTicketRow(env, uid);
   const ticketCount = Math.max(0, current.ticket_count + delta);
