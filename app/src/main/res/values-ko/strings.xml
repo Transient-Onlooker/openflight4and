@@ -381,4 +381,6 @@
     <string name="repo_redeem_detail_format">%1$s 코드로 비행권 %2$d개가 지급되었습니다.</string>
     <string name="newflight_select_current_location_airport">시작 공항으로 사용할 공항을 선택하세요.</string>
     <string name="newflight_search_and_select_airport">공항을 검색한 뒤 선택하세요.</string>
+    <string name="airports_loading">공항 목록을 불러오는 중입니다…</string>
+    <string name="airports_load_failed">공항 정보를 불러오지 못했습니다: %1$s</string>
 </resources>

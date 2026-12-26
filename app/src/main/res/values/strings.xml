@@ -381,4 +381,6 @@
     <string name="repo_redeem_network_error">Could not connect to the redeem server.</string>
     <string name="repo_redeem_title">Redeem code</string>
     <string name="repo_redeem_detail_format">%1$s code granted %2$d tickets.</string>
+    <string name="airports_loading">Loading airports…</string>
+    <string name="airports_load_failed">Airport data unavailable: %1$s</string>
 </resources>

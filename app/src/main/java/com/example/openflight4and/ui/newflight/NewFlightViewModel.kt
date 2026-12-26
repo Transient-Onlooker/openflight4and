@@ -3,12 +3,15 @@ package com.example.openflight4and.ui.newflight
 import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import com.example.openflight4and.data.AppRepository
 import com.example.openflight4and.data.AppRepositoryDataSource
+import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.model.Airport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 data class NewFlightUiState(
     val allAirports: List<Airport> = emptyList(),
@@ -18,17 +21,29 @@ data class NewFlightUiState(
     val showSameAirportDialog: Boolean = false,
     val showQuickFlightDialog: Boolean = false,
     val searchQuery: String = "",
-    val initializedOriginIata: String? = null
+    val initializedOriginIata: String? = null,
+    val airportLoadState: AirportLoadState = AirportLoadState.Loading
 )
 
 class NewFlightViewModel(
     repository: AppRepositoryDataSource
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(
-        NewFlightUiState(allAirports = repository.getAirports())
-    )
+    private val _uiState = MutableStateFlow(NewFlightUiState())
     val uiState = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.airports.collect { loadState ->
+                _uiState.update {
+                    it.copy(
+                        allAirports = (loadState as? AirportLoadState.Loaded)?.airports.orEmpty(),
+                        airportLoadState = loadState
+                    )
+                }
+            }
+        }
+    }
 
     fun initialize(
         originIata: String,

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.openflight4and.data.AppRepositoryDataSource
+import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.model.Airport
 import com.example.openflight4and.model.FlightSession
 import java.util.Locale
@@ -20,20 +21,27 @@ data class HomeUiState(
     val ticketBalance: Int = 0,
     val mapStyle: String = "standard",
     val mapOverlayStyle: String = "dark",
-    val totalFlights: Int = 0
+    val totalFlights: Int = 0,
+    val airportLoadState: AirportLoadState = AirportLoadState.Loading
 )
 
 private fun formatLocationDisplayText(airport: Airport): String {
     return "${airport.cityEn.uppercase(Locale.ROOT)}, ${airport.country}"
 }
 
+private data class LocationAndTicketsState(
+    val currentLocation: Airport?,
+    val recentSessions: List<FlightSession>,
+    val ticketBalance: Int,
+    val airportState: AirportLoadState
+)
+
 class HomeViewModel(
     private val repository: AppRepositoryDataSource,
-    private val allAirports: List<Airport> = repository.getAirports()
+    private val initialAirports: List<Airport> = emptyList()
 ) : ViewModel() {
-    private val fallbackOrigin = allAirports.find { it.iata == "ICN" }
-        ?: allAirports.firstOrNull()
-        ?: Airport(
+    private val fallbackOrigin = initialAirports.find { it.iata == "ICN" }
+        ?: initialAirports.firstOrNull() ?: Airport(
             iata = "ICN",
             nameKo = "Incheon Intl",
             nameEn = "Incheon Intl",
@@ -52,9 +60,10 @@ class HomeViewModel(
             val locationAndTicketsFlow = combine(
                 repository.currentLocation,
                 repository.recentSessions,
-                repository.flightTickets
-            ) { currentLocation, recentSessions, ticketBalance ->
-                Triple(currentLocation, recentSessions, ticketBalance)
+                repository.flightTickets,
+                repository.airports
+            ) { currentLocation, recentSessions, ticketBalance, airportState ->
+                LocationAndTicketsState(currentLocation, recentSessions, ticketBalance, airportState)
             }
             val mapAndStatsFlow = combine(
                 repository.mapStyle,
@@ -65,11 +74,15 @@ class HomeViewModel(
             }
 
             combine(locationAndTicketsFlow, mapAndStatsFlow) { locationAndTickets, mapAndStats ->
-                val (currentLocation, recentSessions, ticketBalance) = locationAndTickets
+                val currentLocation = locationAndTickets.currentLocation
+                val recentSessions = locationAndTickets.recentSessions
+                val ticketBalance = locationAndTickets.ticketBalance
+                val airportState = locationAndTickets.airportState
                 val (mapStyle, mapOverlayStyle, totalFlights) = mapAndStats
-                val resolvedAirport = resolveCurrentAirport(currentLocation, recentSessions)
+                val resolvedAirport = resolveCurrentAirport(currentLocation, recentSessions, airportState)
                 HomeUiState(
                     currentAirport = resolvedAirport,
+                    airportLoadState = airportState,
                     locationDisplayText = formatLocationDisplayText(resolvedAirport),
                     ticketBalance = ticketBalance,
                     mapStyle = mapStyle,
@@ -84,12 +97,14 @@ class HomeViewModel(
 
     private fun resolveCurrentAirport(
         currentLocation: Airport?,
-        recentSessions: List<FlightSession>
+        recentSessions: List<FlightSession>,
+        airportState: AirportLoadState
     ): Airport {
         currentLocation?.let { return it }
         val lastDestinationIata = recentSessions.firstOrNull()?.destinationIata
-        return allAirports.find { it.iata == lastDestinationIata }
-            ?: allAirports.find { it.iata == "ICN" }
+        val airports = (airportState as? AirportLoadState.Loaded)?.airports.orEmpty()
+        return airports.find { it.iata == lastDestinationIata }
+            ?: airports.find { it.iata == "ICN" }
             ?: fallbackOrigin
     }
 
