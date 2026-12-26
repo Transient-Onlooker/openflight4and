@@ -15,6 +15,7 @@ import com.example.openflight4and.BuildConfig
 import com.example.openflight4and.MainActivity
 import com.example.openflight4and.R
 import com.example.openflight4and.data.AppRepository
+import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.focus.FocusLockUtils
 import com.example.openflight4and.model.Airport
@@ -24,12 +25,11 @@ import com.example.openflight4and.model.FocusLockAllowedAppEntry
 import com.example.openflight4and.utils.FlightUtils
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.core.edit
 import kotlin.math.ceil
@@ -528,10 +528,8 @@ class FlightService : Service() {
     private suspend fun saveDestinationAsCurrentLocation(destinationIata: String) {
         try {
             // 怨듯빆 紐⑸줉?먯꽌 ?꾩갑吏 李얘린
-            val inputStream = applicationContext.assets.open("airports.json")
-            val reader = BufferedReader(InputStreamReader(inputStream))
-            val jsonString = reader.use { it.readText() }
-            val allAirports = Json.decodeFromString<List<Airport>>(jsonString)
+            val airportState = repository.airports.first { it !is AirportLoadState.Loading }
+            val allAirports = (airportState as? AirportLoadState.Loaded)?.airports.orEmpty()
 
             val destinationAirport = allAirports.find { it.iata == destinationIata }
 

@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.openflight4and.R
 import com.example.openflight4and.model.Airport
+import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.model.FlightDraft
 import com.example.openflight4and.ui.components.RulerPicker
 import com.example.openflight4and.ui.theme.*
@@ -560,6 +561,22 @@ fun NewFlightScreen(
                             cursorColor = FlightPrimary
                         )
                     )
+
+                    when (val airportState = uiState.airportLoadState) {
+                        AirportLoadState.Loading -> Text(
+                            text = stringResource(R.string.airports_loading),
+                            color = FlightGray,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                        )
+                        is AirportLoadState.Failed -> Text(
+                            text = stringResource(R.string.airports_load_failed, airportState.message),
+                            color = Color(0xFFFF8A80),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                        )
+                        is AirportLoadState.Loaded -> Unit
+                    }
 
                     if (false && !isSettingCurrentLocation) {
                         val radiusText = if (searchRadiusKm >= NewFlightUnlimitedRadiusKm) stringResource(R.string.newflight_unlimited) else "${searchRadiusKm}km"
