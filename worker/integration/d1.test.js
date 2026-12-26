@@ -19,11 +19,7 @@ test("Worker reads versions from a local D1 binding", async (t) => {
     await platform.env.DB.batch(unstable_splitSqlQuery(sql).map((statement) => platform.env.DB.prepare(statement)));
   }
 
-  // The production version table predates the checked-in account migrations.
-  await platform.env.DB.exec(
-    "CREATE TABLE app_versions (platform TEXT PRIMARY KEY, allowed_version TEXT, recent_version TEXT)"
-  );
-  await platform.env.DB.prepare("INSERT INTO app_versions VALUES (?, ?, ?)")
+  await platform.env.DB.prepare("INSERT INTO app_versions (platform, allowed_version, recent_version) VALUES (?, ?, ?)")
     .bind("android", "1.2.0", "1.3.0")
     .run();
 
@@ -34,6 +30,12 @@ test("Worker reads versions from a local D1 binding", async (t) => {
     allowedVersion: "1.2.0",
     recentVersion: "1.3.0",
   });
+  await platform.env.DB.prepare(
+    "INSERT INTO app_versions (platform, allowed_version, recent_version) VALUES (?, ?, ?) " +
+    "ON CONFLICT(platform) DO UPDATE SET recent_version = excluded.recent_version, updated_at = CURRENT_TIMESTAMP"
+  ).bind("android", "2.0.0", "2.0.0").run();
+  const updated = await worker.fetch(new Request("https://worker.test/version"), platform.env);
+  assert.deepEqual(await updated.json(), { ok: true, allowedVersion: "1.2.0", recentVersion: "2.0.0" });
   assert.deepEqual(
     (await platform.env.DB.prepare("PRAGMA table_info(ticket_events)").all())
       .results.filter((column) => column.name === "client_event_id").map((column) => column.type),
