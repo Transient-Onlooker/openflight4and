@@ -66,7 +66,8 @@ data class FlightDraft(
     val seatNumber: String? = null,
     val focusCategory: String? = null,
     val status: String = "Scheduled",
-    val timeScale: Float = 1f
+    val timeScale: Float = 1f,
+    val flightId: String? = null
 )
 
 fun generateFlightNumber(): String {

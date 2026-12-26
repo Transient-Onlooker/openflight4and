@@ -93,6 +93,9 @@ class MainScreenViewModelTest {
         assertEquals(1, startedDrafts.size)
         assertEquals(20, startedDrafts.single().second)
         assertEquals(4f, startedDrafts.single().first.timeScale)
+        val flightId = startedDrafts.single().first.flightId
+        assertEquals(flightId, java.util.UUID.fromString(requireNotNull(flightId)).toString())
+        assertEquals(flightId, viewModel.uiState.value.currentDraft.flightId)
         assertEquals(MainScreenEvent.NavigateToInFlight, eventDeferred.await())
     }
 

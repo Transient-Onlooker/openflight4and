@@ -328,7 +328,8 @@ class AppRepositoryInstrumentedTest {
                 durationMinutes = 95,
                 startTime = 1000L,
                 endTime = 2000L,
-                isCompleted = true
+                isCompleted = true,
+                flightId = "r05-flight-001"
             )
         )
 
@@ -339,6 +340,7 @@ class AppRepositoryInstrumentedTest {
 
         assertEquals(1, recent.size)
         assertEquals("OF101", recent.first().flightNumber)
+        assertEquals("r05-flight-001", recent.first().flightId)
         assertEquals(1, totalFlights)
         assertEquals(1200, totalDistance)
         assertEquals(95, totalFocusMinutes)

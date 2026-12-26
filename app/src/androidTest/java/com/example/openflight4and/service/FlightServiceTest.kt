@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,9 +21,13 @@ class FlightServiceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val startIntent = Intent(context, FlightService::class.java)
             .putExtra("duration_minutes", 10)
+            .putExtra("flight_id", "r05-service-flight")
         try {
             ContextCompat.startForegroundService(context, startIntent)
-            withTimeout(10_000) { FlightService.runtimeState.first { it.isRunning } }
+            val runningState = withTimeout(10_000) {
+                FlightService.runtimeState.first { it.isRunning && it.flightId == "r05-service-flight" }
+            }
+            assertEquals("r05-service-flight", runningState.flightId)
 
             val stopIntent = Intent(context, FlightService::class.java).setAction(FlightService.ACTION_STOP)
             context.startService(stopIntent)

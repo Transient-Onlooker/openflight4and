@@ -19,6 +19,7 @@ import com.example.openflight4and.utils.FlightUtils
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -281,7 +282,10 @@ class MainScreenViewModel(
                 return@launch
             }
 
-            val draftToStart = _uiState.value.currentDraft.copy(timeScale = sandboxTimeScale)
+            val draftToStart = _uiState.value.currentDraft.copy(
+                timeScale = sandboxTimeScale,
+                flightId = UUID.randomUUID().toString()
+            )
             _uiState.update { it.copy(currentDraft = draftToStart) }
             startFlightService(draftToStart, notificationUpdateSeconds)
             _events.emit(MainScreenEvent.NavigateToInFlight)
@@ -331,6 +335,7 @@ class MainScreenViewModel(
                             putExtra("duration_minutes", draftToStart.estimatedMinutes)
                             putExtra("time_scale", draftToStart.timeScale)
                             putExtra("notification_update_seconds", notificationUpdateSeconds)
+                            putExtra("flight_id", draftToStart.flightId)
                         }
                         application.startForegroundService(intent)
                     },

@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import androidx.datastore.preferences.core.edit
+import java.util.UUID
 import kotlin.math.ceil
 
 class FlightService : Service() {
@@ -61,6 +62,7 @@ class FlightService : Service() {
     private var currentSeatNumber: String? = null
     private var currentFocusCategory: String? = null
     private var currentDistanceKm: Int = 0
+    private var currentFlightId: String = ""
     private var flightStartedAtMillis: Long = 0L
     private var currentNotificationUpdateSeconds: Int = 10
     private var soundSettings: FlightSoundSettings? = null
@@ -89,7 +91,8 @@ class FlightService : Service() {
             val totalSeconds: Long = 0L,
             val ticketCharged: Boolean = false,
             val originIata: String = "N/A",
-            val destinationIata: String = "N/A"
+            val destinationIata: String = "N/A",
+            val flightId: String? = null
         )
 
         // UI ?먯꽌 ?쒕퉬???곹깭瑜??쎄린 ?꾪븳 怨듦컻 蹂??
@@ -130,7 +133,8 @@ class FlightService : Service() {
                 totalSeconds = _totalSeconds,
                 ticketCharged = _ticketCharged,
                 originIata = instance?.currentOriginIata ?: "N/A",
-                destinationIata = instance?.currentDestinationIata ?: "N/A"
+                destinationIata = instance?.currentDestinationIata ?: "N/A",
+                flightId = instance?.currentFlightId?.takeIf { it.isNotBlank() }
             )
         }
     }
@@ -243,6 +247,8 @@ class FlightService : Service() {
         val seatNumber = intent?.getStringExtra("seat_number")
         val focusCategory = intent?.getStringExtra("focus_category")
         val distanceKm = intent?.getIntExtra("distance_km", 0) ?: 0
+        val flightId = intent?.getStringExtra("flight_id")?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString()
         val timeScale = intent?.getFloatExtra("time_scale", 1f) ?: 1f
         val notificationUpdateSeconds =
             (intent?.getIntExtra("notification_update_seconds", 10) ?: 10).coerceIn(1, 30)
@@ -269,6 +275,7 @@ class FlightService : Service() {
         currentSeatNumber = seatNumber
         currentFocusCategory = focusCategory
         currentDistanceKm = distanceKm
+        currentFlightId = flightId
         flightStartedAtMillis = System.currentTimeMillis()
         publishRuntimeState()
         if (focusLockEnabled) {
@@ -577,7 +584,8 @@ class FlightService : Service() {
                 durationMinutes = elapsedMinutes,
                 startTime = flightStartedAtMillis,
                 endTime = System.currentTimeMillis(),
-                isCompleted = isCompleted
+                isCompleted = isCompleted,
+                flightId = currentFlightId
         )
     }
 

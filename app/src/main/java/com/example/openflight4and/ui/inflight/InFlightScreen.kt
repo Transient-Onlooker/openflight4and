@@ -55,6 +55,7 @@ import com.google.maps.android.compose.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import java.util.UUID
 import kotlin.math.*
 
 private const val TrackingTiltDegrees = 60f
@@ -185,6 +186,8 @@ fun InFlightScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val serviceRuntimeState by FlightService.runtimeState.collectAsState()
+    val fallbackFlightId = remember { UUID.randomUUID().toString() }
+    val sessionFlightId = draft.flightId ?: serviceRuntimeState.flightId ?: fallbackFlightId
     val advancedLockEnabled by repository.advancedLockEnabled.collectAsState(initial = false)
     val advancedLockPinEnabled by repository.focusLockPinEnabled.collectAsState(initial = false)
     val focusLockEnabled by repository.focusLockEnabled.collectAsState(initial = false)
@@ -367,7 +370,7 @@ fun InFlightScreen(
             scope.launch {
                 saveAndExit(
                     repository = repository,
-                    draft = draft,
+                    draft = draft.copy(flightId = sessionFlightId),
                     progress = progress,
                     isCompleted = false,
                     startTime = System.currentTimeMillis() - secondsElapsed * 1000L,
@@ -787,7 +790,7 @@ fun InFlightScreen(
             } else {
                 saveAndExit(
                     repository = repository,
-                    draft = draft,
+                    draft = draft.copy(flightId = sessionFlightId),
                     progress = 1f,
                     isCompleted = true,
                     startTime = System.currentTimeMillis() - (draft.estimatedMinutes * 60 * 1000),
@@ -1195,7 +1198,8 @@ private suspend fun saveAndExit(
         durationMinutes = durationMinutes,
         startTime = startTime,
         endTime = System.currentTimeMillis(),
-        isCompleted = isCompleted
+        isCompleted = isCompleted,
+        flightId = draft.flightId ?: UUID.randomUUID().toString()
     )
     repository.saveSession(session)
     onExit()
