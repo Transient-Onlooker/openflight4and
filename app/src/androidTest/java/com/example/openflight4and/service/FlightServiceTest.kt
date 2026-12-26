@@ -8,12 +8,37 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class FlightServiceTest {
+    @Test
+    fun repeatedStopPauseAndResumeRequestsDoNotKeepStoppedServiceAlive() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val startIntent = Intent(context, FlightService::class.java)
+            .putExtra("duration_minutes", 10)
+        try {
+            ContextCompat.startForegroundService(context, startIntent)
+            withTimeout(10_000) { FlightService.runtimeState.first { it.isRunning } }
+
+            val stopIntent = Intent(context, FlightService::class.java).setAction(FlightService.ACTION_STOP)
+            context.startService(stopIntent)
+            context.startService(stopIntent)
+            context.startService(Intent(context, FlightService::class.java).setAction(FlightService.ACTION_PAUSE))
+            context.startService(Intent(context, FlightService::class.java).setAction(FlightService.ACTION_RESUME))
+
+            withTimeout(10_000) {
+                while (FlightService.getServiceInstance() != null) delay(25)
+            }
+            assertFalse(FlightService.isServiceRunning())
+        } finally {
+            context.stopService(Intent(context, FlightService::class.java))
+        }
+    }
+
     @Test
     fun pausedFlightDoesNotCompleteAtSeekTargetUntilResumed() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
