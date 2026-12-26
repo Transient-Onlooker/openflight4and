@@ -199,6 +199,7 @@ class MainScreenViewModelTest {
         val viewModel = MainScreenViewModel(
             repository = repository,
             startFlightService = { _, _ -> },
+            estimateFlight = { _, _ -> 1200 to 115 },
             isFlightServiceRunning = { true }
         )
 

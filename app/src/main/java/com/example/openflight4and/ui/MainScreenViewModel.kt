@@ -250,7 +250,7 @@ class MainScreenViewModel(
             .takeIf { it > 0 }
             ?: (FlightService.getTotalSeconds() / 60L).toInt()
         val distanceKm = destination
-            ?.let { FlightUtils.calculateDistance(origin, it).toInt() }
+            ?.let { estimateFlight(origin, it).first }
             ?: state.currentDraft.distanceKm
 
         _uiState.update {
