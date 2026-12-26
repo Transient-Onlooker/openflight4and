@@ -146,5 +146,5 @@
 
 | 범위 | 변경 | 검증 |
 | --- | --- | --- |
-| [PR #116](https://github.com/Transient-Onlooker/openflight4and/pull/116) · R01a–b | 임시 DataStore, 메모리 Room과 티켓 API 대역으로 출석·차감·리딤·오류를 검증한다. | [첫 CI 실행](https://github.com/Transient-Onlooker/openflight4and/actions/runs/51892809733)에서 Android JVM 테스트, Lint, 디버그 APK 빌드 통과. 에뮬레이터 검증 진행 중. |
+| [PR #116](https://github.com/Transient-Onlooker/openflight4and/pull/116) · R01a–b | 임시 DataStore, 메모리 Room과 티켓 API 대역으로 출석·차감·리딤·오류를 검증한다. | [첫 CI 실행](https://github.com/Transient-Onlooker/openflight4and/actions/runs/51892809733)에서 Android JVM 테스트, Lint, 디버그 APK 빌드 통과. 에뮬레이터는 가속 자동 설정으로 부팅에 실패해 KVM을 명시하고 재검증한다. |
 | [PR #116](https://github.com/Transient-Onlooker/openflight4and/pull/116) · R01c | Worker 라우팅, SQLite 마이그레이션과 로컬 D1의 버전 조회를 검증한다. | 로컬 기본 테스트 5건과 D1 통합 테스트 1건 통과. 버전 테이블의 기준 스키마는 R09에서 정리한다. |
