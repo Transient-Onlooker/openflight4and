@@ -221,6 +221,60 @@ class AppRepositoryInstrumentedTest {
     }
 
     @Test
+    fun pendingOfflineRewardIsNotIncludedInMergeAndThenAppliedAgain() = runBlocking {
+        linkAccount("A")
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+        assertEquals(2, tickets.flightTickets.first())
+        authenticatedUid = "A"
+        var sends = 0
+        postEvent = { token, _ ->
+            assertEquals("token-A", token)
+            sends++
+            """{"ok":true,"ticketCount":2}"""
+        }
+
+        assertEquals(2, tickets.mergeLocalTicketsWithAccount("A", 1))
+        assertEquals(2, tickets.flightTickets.first())
+        assertEquals(1, sends)
+        assertNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+    }
+
+    @Test
+    fun eventAddedWhileMergeIsInFlightRemainsInDisplayedBalance() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "A"
+        val mergeStarted = CompletableDeferred<Unit>()
+        val releaseMerge = CompletableDeferred<Unit>()
+        mergeTickets = {
+            mergeStarted.complete(Unit)
+            releaseMerge.await()
+            """{"ok":true,"ticketCount":5}"""
+        }
+        val eventStarted = CompletableDeferred<Unit>()
+        val releaseEvent = CompletableDeferred<Unit>()
+        postEvent = { _, _ ->
+            eventStarted.complete(Unit)
+            releaseEvent.await()
+            """{"ok":true,"ticketCount":6}"""
+        }
+
+        withTimeout(5_000) {
+            val merging = async { tickets.mergeLocalTicketsWithAccount("A", 5) }
+            mergeStarted.await()
+            val reward = async { tickets.rewardTicketsFromAd() }
+            store.data.first { prefs -> prefs[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] != null }
+            releaseMerge.complete(Unit)
+            eventStarted.await()
+            assertEquals(6, tickets.flightTickets.first())
+            releaseEvent.complete(Unit)
+            assertEquals(6, merging.await())
+            assertEquals(1, reward.await().grantedAmount)
+        }
+        assertEquals(6, tickets.flightTickets.first())
+    }
+
+    @Test
     fun saveSessionPersistsCompletedFlightsInRoomBackedFlows() = runBlocking {
         val repository = FlightSessionRepository(database.flightSessionDao())
         repository.saveSession(

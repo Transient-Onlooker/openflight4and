@@ -336,12 +336,16 @@ internal class TicketRepository(
     }
 
     suspend fun syncPendingTicketEvents() = syncLock.withLock {
+        syncPendingTicketEventsLocked()
+    }
+
+    private suspend fun syncPendingTicketEventsLocked() {
         val snapshot = preferencesStore.data.first()
-        val ownerUid = snapshot.linkedAccountUid() ?: return@withLock
+        val ownerUid = snapshot.linkedAccountUid() ?: return
         val events = decodePendingEvents(snapshot[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
             .filter { it.ownerUid == ownerUid }
-        if (events.isEmpty()) return@withLock
-        val idToken = getIdToken(ownerUid) ?: return@withLock
+        if (events.isEmpty()) return
+        val idToken = getIdToken(ownerUid) ?: return
 
         for (event in events) {
             if (preferencesStore.data.first().linkedAccountUid() != ownerUid) break
@@ -373,12 +377,28 @@ internal class TicketRepository(
         }
     }
 
-    suspend fun mergeLocalTicketsWithAccount(ownerUid: String, serverTicketCount: Int): Int {
+    suspend fun mergeLocalTicketsWithAccount(ownerUid: String, serverTicketCount: Int): Int = syncLock.withLock {
         val snapshot = preferencesStore.data.first()
-        if (snapshot.linkedAccountUid() != ownerUid) return serverTicketCount
+        if (snapshot.linkedAccountUid() != ownerUid) return@withLock serverTicketCount
+        val pending = decodePendingEvents(snapshot[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+            .filter { it.ownerUid == ownerUid }
+        if (pending.isNotEmpty()) {
+            preferencesStore.edit { preferences ->
+                if (preferences.linkedAccountUid() == ownerUid) {
+                    val current = decodePendingEvents(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+                    val delta = current.filter { it.ownerUid == ownerUid }.sumOf { it.delta }
+                    preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = (serverTicketCount + delta).coerceAtLeast(0)
+                }
+            }
+            syncPendingTicketEventsLocked()
+            val afterSync = preferencesStore.data.first()
+            return@withLock if (afterSync.linkedAccountUid() == ownerUid) {
+                afterSync[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: serverTicketCount
+            } else serverTicketCount
+        }
         val localTicketCount = snapshot[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
         val mergedTicketCount = maxOf(serverTicketCount, localTicketCount)
-        val idToken = getIdToken(ownerUid) ?: return serverTicketCount
+        val idToken = getIdToken(ownerUid) ?: return@withLock serverTicketCount
         val confirmedTicketCount = try {
             mergeTicketsRemote(idToken, mergedTicketCount).ticketCount ?: mergedTicketCount
         } catch (e: CancellationException) {
@@ -389,12 +409,17 @@ internal class TicketRepository(
         }
         val updated = preferencesStore.edit { preferences ->
             if (preferences.linkedAccountUid() == ownerUid) {
-                preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = confirmedTicketCount
+                val current = decodePendingEvents(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+                val delta = current.filter { it.ownerUid == ownerUid }.sumOf { it.delta }
+                preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = (confirmedTicketCount + delta).coerceAtLeast(0)
             }
         }
-        if (updated.linkedAccountUid() != ownerUid) return serverTicketCount
-        syncPendingTicketEvents()
-        return confirmedTicketCount
+        if (updated.linkedAccountUid() != ownerUid) return@withLock serverTicketCount
+        syncPendingTicketEventsLocked()
+        val afterSync = preferencesStore.data.first()
+        if (afterSync.linkedAccountUid() == ownerUid) {
+            afterSync[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: confirmedTicketCount
+        } else serverTicketCount
     }
 
     private fun MutablePreferences.enqueueTicketEvent(
