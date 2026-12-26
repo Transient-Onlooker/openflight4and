@@ -23,7 +23,7 @@ async function firebaseToken(privateKey, uid, kid) {
   return `${signingInput}.${encodeBase64Url(Buffer.from(signature))}`;
 }
 
-async function authenticatedRequests(t, uid = "owner") {
+async function authenticatedRequests(t, uid = "owner", endpoint = "/tickets/events") {
   const { publicKey, privateKey } = await webcrypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
     true,
@@ -35,15 +35,70 @@ async function authenticatedRequests(t, uid = "owner") {
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ keys: [jwk] }), {
     headers: { "cache-control": "max-age=0" }
   }));
-  return async (clientEventId, delta) => new Request("https://worker.test/tickets/events", {
+  return async (clientEventId, delta) => new Request(`https://worker.test${endpoint}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${await firebaseToken(privateKey, uid, kid)}`,
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({ clientEventId, eventCode: "C", delta })
+    body: JSON.stringify(endpoint === "/tickets/merge" ? { localTicketCount: delta } : { clientEventId, eventCode: "C", delta })
   });
 }
+
+test("local D1 serializes concurrent merges with ticket events and preserves their history", async (t) => {
+  const env = await localD1(t);
+  await env.DB.prepare("INSERT INTO users (firebase_uid, user_code) VALUES ('owner', 'OF-AAAA-BBBB')").run();
+  const makeRequest = await authenticatedRequests(t);
+  const requests = await Promise.all([
+    ...Array.from({ length: 10 }, (_, i) => makeRequest(`merge-event-${i}`, 1)),
+    ...Array.from({ length: 10 }, () => makeRequest("", 100).then(async (request) => new Request("https://worker.test/tickets/merge", {
+      method: "POST", headers: request.headers, body: JSON.stringify({ localTicketCount: 100 })
+    })))
+  ]);
+  const responses = await Promise.all(requests.map((request) => worker.fetch(request, env)));
+  assert.ok(responses.every((response) => response.status === 200));
+  const balance = (await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").first()).ticket_count;
+  const history = await env.DB.prepare("SELECT SUM(delta) AS total FROM ticket_events WHERE firebase_uid = 'owner'").first();
+  assert.ok(balance >= 100 && balance <= 110);
+  assert.equal(history.total, balance);
+});
+
+test("merge does not overwrite a credit committed after its initial balance read", async (t) => {
+  const env = await localD1(t);
+  await env.DB.prepare("INSERT INTO users (firebase_uid, user_code) VALUES ('owner', 'OF-AAAA-BBBB')").run();
+  await env.DB.prepare("INSERT INTO user_tickets (firebase_uid, ticket_count) VALUES ('owner', 10)").run();
+  const db = env.DB;
+  const intercepted = {
+    ...env,
+    DB: {
+      prepare: (...args) => db.prepare(...args),
+      batch: async (statements) => {
+        await db.batch([
+          db.prepare("UPDATE user_tickets SET ticket_count = ticket_count + 10 WHERE firebase_uid = 'owner'"),
+          db.prepare("INSERT INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id) VALUES ('owner', 'C', 10, 20, 'interleaved-credit')")
+        ]);
+        return db.batch(statements);
+      }
+    }
+  };
+  const makeRequest = await authenticatedRequests(t, "owner", "/tickets/merge");
+  const response = await worker.fetch(await makeRequest("", 15), intercepted);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ticketCount, 20);
+  assert.equal((await db.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").first()).ticket_count, 20);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE event_code = 'I'").first()).count, 0);
+});
+
+test("local D1 rolls back merge history when the balance update fails", async (t) => {
+  const env = await localD1(t);
+  await env.DB.prepare("INSERT INTO users (firebase_uid, user_code) VALUES ('owner', 'OF-AAAA-BBBB')").run();
+  await env.DB.prepare("INSERT INTO user_tickets (firebase_uid, ticket_count) VALUES ('owner', 2)").run();
+  await env.DB.prepare("CREATE TRIGGER fail_merge BEFORE UPDATE ON user_tickets BEGIN SELECT RAISE(ABORT, 'balance failure'); END").run();
+  const makeRequest = await authenticatedRequests(t, "owner", "/tickets/merge");
+  await assert.rejects(worker.fetch(await makeRequest("", 10), env), /balance failure/);
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").first()).ticket_count, 2);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE firebase_uid = 'owner'").first()).count, 0);
+});
 
 async function authenticatedRedeemRequests(t, uid = "owner") {
   const { publicKey, privateKey } = await webcrypto.subtle.generateKey(
