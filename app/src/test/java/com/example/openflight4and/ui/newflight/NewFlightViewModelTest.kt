@@ -3,12 +3,15 @@ package com.example.openflight4and.ui.newflight
 import com.example.openflight4and.FakeAppRepository
 import com.example.openflight4and.MainDispatcherRule
 import com.example.openflight4and.TestAirports
+import com.example.openflight4and.data.AirportLoadState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NewFlightViewModelTest {
@@ -19,6 +22,27 @@ class NewFlightViewModelTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @Test
+    fun airportLoadingStateUpdatesWithoutResettingSearchPreferences() = runTest {
+        val repository = FakeAppRepository()
+        repository.airports.value = AirportLoadState.Loading
+        val viewModel = NewFlightViewModel(repository)
+        viewModel.updateSearchRadius(2500)
+        viewModel.updateSearchQuery("tokyo", UNLIMITED_RADIUS_KM)
+
+        repository.airports.value = AirportLoadState.Loaded(listOf(TestAirports.icn, TestAirports.hnd))
+        advanceUntilIdle()
+        assertEquals(listOf(TestAirports.icn, TestAirports.hnd), viewModel.uiState.value.allAirports)
+        assertEquals(AirportLoadState.Loaded(listOf(TestAirports.icn, TestAirports.hnd)), viewModel.uiState.value.airportLoadState)
+        assertEquals("tokyo", viewModel.uiState.value.searchQuery)
+        assertEquals(UNLIMITED_RADIUS_KM, viewModel.uiState.value.searchRadiusKm)
+
+        repository.airports.value = AirportLoadState.Failed("invalid JSON")
+        advanceUntilIdle()
+        assertEquals(AirportLoadState.Failed("invalid JSON"), viewModel.uiState.value.airportLoadState)
+        assertTrue(viewModel.uiState.value.allAirports.isEmpty())
+    }
 
     @Test
     fun initialize_setsOriginAndDestination() {

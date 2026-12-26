@@ -4,15 +4,18 @@ import com.example.openflight4and.FakeAppRepository
 import com.example.openflight4and.MainDispatcherRule
 import com.example.openflight4and.TestAirports
 import com.example.openflight4and.data.TicketSpendResult
+import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.data.UpdateRequirement
 import com.example.openflight4and.data.VersionStatus
 import com.example.openflight4and.model.FlightDraft
 import com.example.openflight4and.model.FlightSession
+import com.example.openflight4and.InFlightLaunchRequest
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -155,6 +158,65 @@ class MainScreenViewModelTest {
         advanceUntilIdle()
 
         assertEquals("HND", viewModel.uiState.value.currentDraft.origin.iata)
+    }
+
+    @Test
+    fun airportLoadCompletion_preservesRecentDestinationDefaultOrigin() = runTest {
+        val repository = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd)).apply {
+            airports.value = AirportLoadState.Loading
+            recentSessions.value = listOf(
+                FlightSession(
+                    flightNumber = "OF101",
+                    originIata = "ICN",
+                    originName = "Incheon Intl",
+                    destinationIata = "HND",
+                    destinationName = "Haneda Airport",
+                    seatNumber = null,
+                    focusCategory = null,
+                    distanceKm = 1200,
+                    durationMinutes = 115,
+                    startTime = 1L,
+                    endTime = 2L,
+                    isCompleted = true
+                )
+            )
+        }
+        val viewModel = MainScreenViewModel(repository, startFlightService = { _, _ -> })
+
+        advanceUntilIdle()
+        repository.airports.value = AirportLoadState.Loaded(listOf(TestAirports.icn, TestAirports.hnd))
+        advanceUntilIdle()
+
+        assertEquals("HND", viewModel.uiState.value.currentDraft.origin.iata)
+        assertEquals(listOf(TestAirports.icn, TestAirports.hnd), viewModel.uiState.value.allAirports)
+    }
+
+    @Test
+    fun inflightLaunchRequest_waitsForAirportsBeforeResolvingIataCodes() = runTest {
+        val repository = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd)).apply {
+            airports.value = AirportLoadState.Loading
+        }
+        val viewModel = MainScreenViewModel(
+            repository = repository,
+            startFlightService = { _, _ -> },
+            isFlightServiceRunning = { true }
+        )
+
+        val handling = backgroundScope.async {
+            viewModel.handleInflightLaunchRequest(
+                InFlightLaunchRequest("ICN", "HND", 115)
+            )
+        }
+        runCurrent()
+
+        assertFalse(handling.isCompleted)
+        repository.airports.value = AirportLoadState.Loaded(listOf(TestAirports.icn, TestAirports.hnd))
+        advanceUntilIdle()
+
+        assertTrue(handling.await())
+        assertEquals("ICN", viewModel.uiState.value.currentDraft.origin.iata)
+        assertEquals("HND", viewModel.uiState.value.currentDraft.destination?.iata)
+        assertEquals(115, viewModel.uiState.value.currentDraft.estimatedMinutes)
     }
 
     @Test

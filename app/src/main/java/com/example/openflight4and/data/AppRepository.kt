@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 interface AppRepositoryDataSource {
-    fun getAirports(): List<Airport>
+    val airports: StateFlow<AirportLoadState>
     fun getString(resId: Int, vararg formatArgs: Any): String
 
     val recentSessions: Flow<List<FlightSession>>
@@ -39,7 +39,8 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
     @Suppress("unused")
     val lastDataError: StateFlow<String?> = _lastDataError.asStateFlow()
 
-    private val airportRepository = AirportRepository(context, ::reportDataError)
+    private val airportRepository = (context.applicationContext as? com.example.openflight4and.OpenFlightApplication)
+        ?.airportRepository ?: AirportRepository(context, ::reportDataError)
     private val settingsRepository = SettingsRepository(context, ::reportDataError)
     private val accountRepository = AccountRepository(context, ::reportDataError)
     private val ticketRepository = TicketRepository(
@@ -53,7 +54,7 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
         val KEY_CURRENT_LOCATION = AppPreferenceKeys.KEY_CURRENT_LOCATION
     }
 
-    override fun getAirports(): List<Airport> = airportRepository.getAirports()
+    override val airports: StateFlow<AirportLoadState> = airportRepository.state
 
     override fun getString(resId: Int, vararg formatArgs: Any): String {
         return context.getString(resId, *formatArgs)

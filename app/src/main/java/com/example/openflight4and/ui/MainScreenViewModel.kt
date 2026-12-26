@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.openflight4and.InFlightLaunchRequest
 import com.example.openflight4and.data.AppRepository
 import com.example.openflight4and.data.AppRepositoryDataSource
+import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.data.UpdateRequirement
 import com.example.openflight4and.data.VersionStatus
 import com.example.openflight4and.model.Airport
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -33,7 +35,8 @@ data class MainScreenUiState(
     val recentSessions: List<FlightSession> = emptyList(),
     val currentDraft: FlightDraft,
     val requiredUpdate: VersionStatus? = null,
-    val recommendedUpdate: VersionStatus? = null
+    val recommendedUpdate: VersionStatus? = null,
+    val airportLoadState: AirportLoadState = AirportLoadState.Loading
 )
 
 sealed interface MainScreenEvent {
@@ -50,12 +53,12 @@ class MainScreenViewModel(
         val distance = FlightUtils.calculateDistance(origin, destination)
         distance.toInt() to FlightUtils.estimateDurationMinutes(distance)
     },
-    private val allAirports: List<Airport> = repository.getAirports()
+    private val initialAirports: List<Airport> = emptyList(),
+    private val isFlightServiceRunning: () -> Boolean = { FlightService.isServiceRunning() }
 ) : ViewModel() {
 
-    private val fallbackOrigin = allAirports.find { it.iata == "ICN" }
-        ?: allAirports.firstOrNull()
-        ?: Airport(
+    private val fallbackOrigin = initialAirports.find { it.iata == "ICN" }
+        ?: initialAirports.firstOrNull() ?: Airport(
             iata = "ICN",
             nameKo = "Incheon Intl",
             nameEn = "Incheon Intl",
@@ -68,7 +71,7 @@ class MainScreenViewModel(
 
     private val _uiState = MutableStateFlow(
         MainScreenUiState(
-            allAirports = allAirports,
+            allAirports = initialAirports,
             currentDraft = FlightDraft(origin = fallbackOrigin)
         )
     )
@@ -81,11 +84,13 @@ class MainScreenViewModel(
         viewModelScope.launch {
             combine(
                 repository.currentLocation,
-                repository.recentSessions
-            ) { currentLocation, recentSessions ->
-                currentLocation to recentSessions
-            }.collect { (currentLocation, recentSessions) ->
-                val defaultOrigin = resolveDefaultOrigin(currentLocation, recentSessions)
+                repository.recentSessions,
+                repository.airports
+            ) { currentLocation, recentSessions, airportLoadState ->
+                Triple(currentLocation, recentSessions, airportLoadState)
+            }.collect { (currentLocation, recentSessions, airportLoadState) ->
+                val airports = (airportLoadState as? AirportLoadState.Loaded)?.airports.orEmpty()
+                val defaultOrigin = resolveDefaultOrigin(currentLocation, recentSessions, airports)
                 _uiState.update { state ->
                     val updatedDraft = when {
                         currentLocation != null && state.currentDraft.origin.iata != currentLocation.iata ->
@@ -96,8 +101,10 @@ class MainScreenViewModel(
                     }
 
                     state.copy(
+                        allAirports = airports,
                         currentLocation = currentLocation,
                         recentSessions = recentSessions,
+                        airportLoadState = airportLoadState,
                         currentDraft = updatedDraft
                     )
                 }
@@ -121,7 +128,8 @@ class MainScreenViewModel(
                 currentDraft = FlightDraft(
                     origin = state.currentLocation ?: resolveDefaultOrigin(
                         state.currentLocation,
-                        state.recentSessions
+                        state.recentSessions,
+                        state.allAirports
                     )
                 )
             )
@@ -214,17 +222,29 @@ class MainScreenViewModel(
 
     suspend fun handleInflightLaunchRequest(request: InFlightLaunchRequest?): Boolean {
         val launchRequest = request ?: return false
-        if (!FlightService.isServiceRunning()) {
+        if (!isFlightServiceRunning()) {
+            return false
+        }
+
+        val hasAirportRequest = launchRequest.originIata != null ||
+            launchRequest.destinationIata?.let { it != "N/A" } == true
+        val airports = if (hasAirportRequest) {
+            val airportState = repository.airports.first { it !is AirportLoadState.Loading }
+            (airportState as? AirportLoadState.Loaded)?.airports.orEmpty()
+        } else {
+            _uiState.value.allAirports
+        }
+        if (!isFlightServiceRunning()) {
             return false
         }
 
         val state = _uiState.value
         val origin = launchRequest.originIata?.let { requestedIata ->
-            allAirports.find { it.iata == requestedIata }
+            airports.find { it.iata == requestedIata }
         } ?: state.currentDraft.origin
         val destination = launchRequest.destinationIata
             ?.takeUnless { it == "N/A" }
-            ?.let { requestedIata -> allAirports.find { it.iata == requestedIata } }
+            ?.let { requestedIata -> airports.find { it.iata == requestedIata } }
             ?: state.currentDraft.destination
         val estimatedMinutes = launchRequest.durationMinutes
             .takeIf { it > 0 }
@@ -277,12 +297,13 @@ class MainScreenViewModel(
 
     private fun resolveDefaultOrigin(
         currentLocation: Airport?,
-        recentSessions: List<FlightSession>
+        recentSessions: List<FlightSession>,
+        airports: List<Airport>
     ): Airport {
         currentLocation?.let { return it }
         val lastDestIata = recentSessions.firstOrNull()?.destinationIata
-        return allAirports.find { it.iata == lastDestIata }
-            ?: allAirports.find { it.iata == "ICN" }
+        return airports.find { it.iata == lastDestIata }
+            ?: airports.find { it.iata == "ICN" }
             ?: fallbackOrigin
     }
 

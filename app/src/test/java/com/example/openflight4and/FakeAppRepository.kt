@@ -3,6 +3,7 @@ package com.example.openflight4and
 import com.example.openflight4and.data.AdTicketRewardResult
 import com.example.openflight4and.data.AccountState
 import com.example.openflight4and.data.AppRepositoryDataSource
+import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.data.DailyCheckInResult
 import com.example.openflight4and.data.RedeemCodeResult
 import com.example.openflight4and.data.TicketSpendResult
@@ -16,7 +17,7 @@ import kotlinx.coroutines.flow.update
 class FakeAppRepository(
     private val airports: List<Airport> = emptyList()
 ) : AppRepositoryDataSource {
-    override fun getAirports(): List<Airport> = airports
+    override val airports = MutableStateFlow<AirportLoadState>(AirportLoadState.Loaded(airports))
 
     override fun getString(resId: Int, vararg formatArgs: Any): String {
         return when (resId) {
