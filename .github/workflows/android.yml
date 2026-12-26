@@ -110,7 +110,7 @@ jobs:
           disable-linux-hw-accel: false
           emulator-boot-timeout: 180
           disable-animations: true
-          script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.openflight4and.data.AppRepositoryInstrumentedTest
+          script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.openflight4and.data.AppRepositoryInstrumentedTest,com.example.openflight4and.service.FlightServiceTest
 
   release-apk:
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
