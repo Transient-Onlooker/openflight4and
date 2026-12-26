@@ -13,6 +13,7 @@ import com.example.openflight4and.model.FlightSession
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -108,6 +109,21 @@ class AppRepositoryInstrumentedTest {
         assertEquals(0, tickets.flightTickets.first())
         assertTrue(tickets.ticketHistory.first().isEmpty())
         assertTrue(reportedErrors.single() is IOException)
+    }
+
+    @Test
+    fun redeemCancellationPropagatesWithoutMutatingTickets() = runBlocking {
+        redeemResponse = { throw CancellationException("Cancelled") }
+        var cancelled = false
+        try {
+            tickets.redeemCode("test_code")
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertEquals(0, tickets.flightTickets.first())
+        assertTrue(tickets.ticketHistory.first().isEmpty())
+        assertTrue(reportedErrors.isEmpty())
     }
 
     @Test
@@ -237,6 +253,25 @@ class AppRepositoryInstrumentedTest {
         assertEquals(2, tickets.mergeLocalTicketsWithAccount("A", 1))
         assertEquals(2, tickets.flightTickets.first())
         assertEquals(1, sends)
+        assertNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+    }
+
+    @Test
+    fun lostEventResponseDoesNotDoubleCountPendingRewardOnLogin() = runBlocking {
+        linkAccount("A")
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+        authenticatedUid = "A"
+        postEvent = { _, _ -> throw IOException("Response lost") }
+
+        assertEquals(2, tickets.mergeLocalTicketsWithAccount("A", 2))
+        assertEquals(2, tickets.flightTickets.first())
+        assertTrue(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] != null)
+        assertTrue(reportedErrors.single() is IOException)
+
+        postEvent = { _, _ -> """{"ok":true,"ticketCount":2}""" }
+        tickets.syncPendingTicketEvents()
+        assertEquals(2, tickets.flightTickets.first())
         assertNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
     }
 
