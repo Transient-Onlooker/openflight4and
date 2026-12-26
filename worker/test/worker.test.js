@@ -156,19 +156,23 @@ test("duplicate ticket event returns the owner's current balance and rejects ano
   }));
 
   const env = { DB: localDatabase(database), FIREBASE_PROJECT_ID: "local-test" };
-  const makeRequest = async (uid) => new Request("https://worker.test/tickets/events", {
+  const makeRequest = async (uid, delta = 2) => new Request("https://worker.test/tickets/events", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${await firebaseToken(privateKey, uid, kid)}`,
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({ clientEventId: "replayed-event", eventCode: "C", delta: 5 })
+    body: JSON.stringify({ clientEventId: "replayed-event", eventCode: "C", delta })
   });
 
   const ownedResponse = await worker.fetch(await makeRequest("owner"), env);
   assert.equal(ownedResponse.status, 200);
   assert.deepEqual(await responseBody(ownedResponse), { ok: true, ticketCount: 18 });
   assert.equal(database.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE client_event_id = 'replayed-event'").get().count, 1);
+
+  const mismatchedResponse = await worker.fetch(await makeRequest("owner", 5), env);
+  assert.equal(mismatchedResponse.status, 409);
+  assert.deepEqual(await responseBody(mismatchedResponse), { ok: false, error: "Client event ID already used" });
 
   const foreignResponse = await worker.fetch(await makeRequest("other"), env);
   assert.equal(foreignResponse.status, 409);

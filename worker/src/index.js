@@ -103,10 +103,10 @@ async function handleTicketEvent(request, env) {
   }
 
   const existing = await env.DB.prepare(
-    "SELECT firebase_uid FROM ticket_events WHERE client_event_id = ?"
+    "SELECT firebase_uid, event_code, delta FROM ticket_events WHERE client_event_id = ?"
   ).bind(clientEventId).first();
   if (existing) {
-    if (existing.firebase_uid !== uid) {
+    if (existing.firebase_uid !== uid || existing.event_code !== eventCode || existing.delta !== delta) {
       return jsonResponse({ ok: false, error: "Client event ID already used" }, 409);
     }
     const current = await ensureTicketRow(env, uid);
