@@ -67,6 +67,28 @@ async function authenticatedRedeemRequests(t, uid = "owner") {
   });
 }
 
+async function authenticatedTransferRequests(t) {
+  const { publicKey, privateKey } = await webcrypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const kid = `local-d1-transfer-${crypto.randomUUID()}`;
+  const jwk = await webcrypto.subtle.exportKey("jwk", publicKey);
+  jwk.kid = kid;
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ keys: [jwk] }), {
+    headers: { "cache-control": "max-age=0" }
+  }));
+  return async (uid, clientEventId, targetUserCode, amount) => new Request("https://worker.test/tickets/transfer", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${await firebaseToken(privateKey, uid, kid)}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ clientEventId, targetUserCode, amount })
+  });
+}
+
 async function localD1(t) {
   const platform = await getPlatformProxy({
     configPath: fileURLToPath(new URL("../wrangler.toml", import.meta.url)),
@@ -218,4 +240,114 @@ test("local D1 redemption rolls back balance when event insertion fails", async 
   await assert.rejects(worker.fetch(await makeRequest("ADMIN10"), env), /event rejected/);
   assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").first()).ticket_count, 10);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE client_event_id = 'redeem:owner:ADMIN10'").first()).count, 0);
+});
+
+async function seedTransferUsers(env, ownerBalance = 10) {
+  await env.DB.prepare("INSERT INTO users (firebase_uid, user_code) VALUES ('owner', 'OF-AAAA-BBBB'), ('target', 'OF-CCCC-DDDD'), ('other', 'OF-EEEE-FFFF')").run();
+  await env.DB.prepare("INSERT INTO user_tickets (firebase_uid, ticket_count) VALUES ('owner', ?), ('target', 0), ('other', 0)").bind(ownerBalance).run();
+}
+
+test("local D1 transfer retries with the same ID once and returns the current sender balance", async (t) => {
+  const env = await localD1(t);
+  await seedTransferUsers(env);
+  const makeRequest = await authenticatedTransferRequests(t);
+  const first = await worker.fetch(await makeRequest("owner", "transfer-once", "OF-CCCC-DDDD", 3), env);
+  const next = await worker.fetch(await makeRequest("owner", "transfer-later", "OF-CCCC-DDDD", 2), env);
+  const retry = await worker.fetch(await makeRequest("owner", "transfer-once", "OF-CCCC-DDDD", 3), env);
+
+  assert.deepEqual(await first.json(), { ok: true, ticketCount: 7 });
+  assert.deepEqual(await next.json(), { ok: true, ticketCount: 5 });
+  assert.deepEqual(await retry.json(), { ok: true, ticketCount: 5 });
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE client_event_id IN ('transfer-once', 'transfer-once:receiver')").first()).count, 2);
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").first()).ticket_count, 5);
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'target'").first()).ticket_count, 5);
+});
+
+test("local D1 transfer without an ID keeps independent-request behavior", async (t) => {
+  const env = await localD1(t);
+  await seedTransferUsers(env);
+  const makeRequest = await authenticatedTransferRequests(t);
+  const responses = await Promise.all([
+    worker.fetch(await makeRequest("owner", undefined, "OF-CCCC-DDDD", 2), env),
+    worker.fetch(await makeRequest("owner", undefined, "OF-CCCC-DDDD", 2), env)
+  ]);
+
+  assert.ok(responses.every((response) => response.status === 200));
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").first()).ticket_count, 6);
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'target'").first()).ticket_count, 4);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS count FROM ticket_events").first()).count, 4);
+});
+
+test("local D1 rejects crossed transfer event IDs without changing balances", async (t) => {
+  const env = await localD1(t);
+  await seedTransferUsers(env);
+  const makeRequest = await authenticatedTransferRequests(t);
+  assert.equal((await worker.fetch(await makeRequest("owner", "crossed", "OF-CCCC-DDDD", 2), env)).status, 200);
+  const response = await worker.fetch(await makeRequest("owner", "crossed:receiver", "OF-CCCC-DDDD", 1), env);
+
+  assert.equal(response.status, 409);
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").first()).ticket_count, 8);
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'target'").first()).ticket_count, 2);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS count FROM ticket_events").first()).count, 2);
+});
+
+test("local D1 transfer rejects ID replay mismatches for owner, target, and amount", async (t) => {
+  const env = await localD1(t);
+  await seedTransferUsers(env);
+  const makeRequest = await authenticatedTransferRequests(t);
+  assert.equal((await worker.fetch(await makeRequest("owner", "transfer-mismatch", "OF-CCCC-DDDD", 2), env)).status, 200);
+  for (const [uid, target, amount] of [
+    ["owner", "OF-EEEE-FFFF", 2],
+    ["owner", "OF-CCCC-DDDD", 3],
+    ["other", "OF-CCCC-DDDD", 2]
+  ]) {
+    const response = await worker.fetch(await makeRequest(uid, "transfer-mismatch", target, amount), env);
+    assert.equal(response.status, 409);
+  }
+  assert.deepEqual(
+    (await env.DB.prepare("SELECT firebase_uid, ticket_count FROM user_tickets ORDER BY firebase_uid").all()).results,
+    [{ firebase_uid: "other", ticket_count: 0 }, { firebase_uid: "owner", ticket_count: 8 }, { firebase_uid: "target", ticket_count: 2 }]
+  );
+});
+
+test("local D1 insufficient transfer leaves both accounts and events unchanged", async (t) => {
+  const env = await localD1(t);
+  await seedTransferUsers(env, 2);
+  const makeRequest = await authenticatedTransferRequests(t);
+  const response = await worker.fetch(await makeRequest("owner", "too-large", "OF-CCCC-DDDD", 3), env);
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { ok: false, error: "Not enough tickets" });
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").first()).ticket_count, 2);
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'target'").first()).ticket_count, 0);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS count FROM ticket_events").first()).count, 0);
+});
+
+test("local D1 concurrent distinct transfers preserve every relative balance change", async (t) => {
+  const env = await localD1(t);
+  await seedTransferUsers(env, 10);
+  const makeRequest = await authenticatedTransferRequests(t);
+  const responses = await Promise.all([
+    makeRequest("owner", "concurrent-a", "OF-CCCC-DDDD", 3),
+    makeRequest("owner", "concurrent-b", "OF-EEEE-FFFF", 4)
+  ].map(async (request) => worker.fetch(await request, env)));
+
+  assert.ok(responses.every((response) => response.status === 200));
+  assert.deepEqual(
+    (await env.DB.prepare("SELECT firebase_uid, ticket_count FROM user_tickets ORDER BY firebase_uid").all()).results,
+    [{ firebase_uid: "other", ticket_count: 4 }, { firebase_uid: "owner", ticket_count: 3 }, { firebase_uid: "target", ticket_count: 3 }]
+  );
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS count FROM ticket_events").first()).count, 4);
+});
+
+test("local D1 rolls back both transfer balances when the receiver event insertion fails", async (t) => {
+  const env = await localD1(t);
+  await seedTransferUsers(env);
+  await env.DB.prepare("CREATE TRIGGER reject_transfer_receiver BEFORE INSERT ON ticket_events WHEN NEW.event_code = 'B2' BEGIN SELECT RAISE(ABORT, 'receiver event rejected'); END").run();
+  const makeRequest = await authenticatedTransferRequests(t);
+
+  await assert.rejects(worker.fetch(await makeRequest("owner", "reject-transfer", "OF-CCCC-DDDD", 4), env), /receiver event rejected/);
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'owner'").first()).ticket_count, 10);
+  assert.equal((await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'target'").first()).ticket_count, 0);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS count FROM ticket_events").first()).count, 0);
 });
