@@ -4,6 +4,7 @@ import com.example.openflight4and.FakeAppRepository
 import com.example.openflight4and.MainDispatcherRule
 import com.example.openflight4and.data.AdTicketRewardResult
 import com.example.openflight4and.data.DailyCheckInResult
+import com.example.openflight4and.data.LegacyTicketData
 import com.example.openflight4and.data.RedeemCodeResult
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -22,6 +23,34 @@ class TicketCenterViewModelTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @Test
+    fun legacyTicketData_isExposedReadOnlyAndUnaffectedByAccountSwitch() = runTest {
+        val repository = FakeAppRepository()
+        val legacy = LegacyTicketData(balance = 12)
+        repository.legacyTicketData.value = legacy
+        val viewModel = TicketCenterViewModel(repository)
+        advanceUntilIdle()
+
+        assertEquals(legacy, viewModel.uiState.value.legacyTicketData)
+        repository.accountState.value = com.example.openflight4and.data.AccountState.SignedIn("another-uid", "123456")
+        advanceUntilIdle()
+        assertEquals(legacy, viewModel.uiState.value.legacyTicketData)
+        assertEquals(0, viewModel.uiState.value.ticketBalance)
+    }
+
+    @Test
+    fun legacyTicketData_keepsCorruptionVisibleWithoutHidingItAsEmpty() = runTest {
+        val repository = FakeAppRepository().apply {
+            legacyTicketData.value = LegacyTicketData(historyCorrupted = true)
+        }
+        val viewModel = TicketCenterViewModel(repository)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.legacyTicketData.hasData)
+        assertTrue(viewModel.uiState.value.legacyTicketData.historyCorrupted)
+        assertTrue(viewModel.uiState.value.legacyTicketData.history.isEmpty())
+    }
 
     @Test
     fun claimDailyCheckIn_success_updatesStateAndShowsToast() = runTest {

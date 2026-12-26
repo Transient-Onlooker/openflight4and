@@ -23,6 +23,7 @@ interface AppRepositoryDataSource {
     val flightTickets: Flow<Int>
     val hasCheckedInToday: Flow<Boolean>
     val ticketHistory: Flow<List<FlightTicketHistoryEntry>>
+    val legacyTicketData: Flow<LegacyTicketData>
     val accountState: Flow<AccountState>
 
     suspend fun claimDailyCheckIn(): DailyCheckInResult
@@ -32,6 +33,14 @@ interface AppRepositoryDataSource {
     suspend fun rewardSingleTicketFromInFlightAd(): AdTicketRewardResult
     suspend fun redeemCode(code: String): RedeemCodeResult
     suspend fun fetchVersionStatus(): VersionStatus?
+}
+
+data class LegacyTicketData(
+    val balance: Int? = null,
+    val history: List<FlightTicketHistoryEntry> = emptyList(),
+    val historyCorrupted: Boolean = false
+) {
+    val hasData: Boolean get() = balance != null || history.isNotEmpty() || historyCorrupted
 }
 
 class AppRepository(private val context: Context) : AppRepositoryDataSource {
@@ -97,6 +106,7 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
     override val flightTickets: Flow<Int> = ticketRepository.flightTickets
     override val hasCheckedInToday: Flow<Boolean> = ticketRepository.hasCheckedInToday
     override val ticketHistory: Flow<List<FlightTicketHistoryEntry>> = ticketRepository.ticketHistory
+    override val legacyTicketData: Flow<LegacyTicketData> = ticketRepository.legacyTicketData
     override val accountState: Flow<AccountState> = accountRepository.accountState
 
     suspend fun saveSession(session: FlightSession) {
