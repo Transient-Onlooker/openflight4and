@@ -303,8 +303,6 @@ fun SettingsScreen(
         val displayName = resolveDocumentDisplayName(context, uri)
         scope.launch {
             repository.setFlightBackgroundSoundCustomFile(uri.toString(), displayName)
-            repository.setFlightBackgroundSound(FlightBackgroundSound.CUSTOM_MP3)
-            repository.setFlightBackgroundSoundEnabled(true)
         }
     }
 

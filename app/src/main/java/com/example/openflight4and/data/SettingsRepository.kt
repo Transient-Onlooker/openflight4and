@@ -3,6 +3,8 @@ package com.example.openflight4and.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import com.example.openflight4and.focus.FocusLockUtils
 import com.example.openflight4and.model.Airport
@@ -12,10 +14,37 @@ import com.example.openflight4and.model.FocusLockAllowedAppEntry
 import com.example.openflight4and.model.FocusLockAllowedAppsCodec
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+internal data class FlightSoundSettings(
+    val enabled: Boolean,
+    val sound: String,
+    val customUri: String?
+)
+
+internal fun Preferences.flightSoundSettings(): FlightSoundSettings {
+    val sound = this[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND] ?: FlightBackgroundSound.AIRPLANE_WHITE_NOISE
+    return FlightSoundSettings(
+        enabled = this[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_ENABLED] ?: false,
+        sound = sound,
+        customUri = if (sound == FlightBackgroundSound.CUSTOM_MP3) {
+            this[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_CUSTOM_URI]
+        } else null
+    )
+}
+
+internal fun MutablePreferences.selectCustomFlightSound(uri: String, name: String): String? {
+    val previousUri = this[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_CUSTOM_URI]
+    this[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_CUSTOM_URI] = uri
+    this[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_CUSTOM_NAME] = name
+    this[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND] = FlightBackgroundSound.CUSTOM_MP3
+    this[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_ENABLED] = true
+    return previousUri?.takeUnless { it == uri }
+}
 
 class SettingsRepository(
     private val context: Context,
@@ -102,12 +131,9 @@ class SettingsRepository(
     val debugFlightMode: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[AppPreferenceKeys.KEY_DEBUG_FLIGHT_MODE] ?: false
     }
-    val flightBackgroundSoundEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
-        preferences[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_ENABLED] ?: false
-    }
-    val flightBackgroundSound: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND] ?: FlightBackgroundSound.AIRPLANE_WHITE_NOISE
-    }
+    internal val flightSoundSettings = context.dataStore.data.map { it.flightSoundSettings() }.distinctUntilChanged()
+    val flightBackgroundSoundEnabled: Flow<Boolean> = flightSoundSettings.map { it.enabled }
+    val flightBackgroundSound: Flow<String> = flightSoundSettings.map { it.sound }
     val flightBackgroundSoundCustomUri: Flow<String?> = context.dataStore.data.map { preferences ->
         preferences[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_CUSTOM_URI]
     }
@@ -261,11 +287,11 @@ class SettingsRepository(
     }
 
     suspend fun setFlightBackgroundSoundCustomFile(uri: String, name: String) {
+        var replacedUri: String? = null
         context.dataStore.edit { preferences ->
-            releasePersistedReadPermission(preferences[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_CUSTOM_URI])
-            preferences[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_CUSTOM_URI] = uri
-            preferences[AppPreferenceKeys.KEY_FLIGHT_BACKGROUND_SOUND_CUSTOM_NAME] = name
+            replacedUri = preferences.selectCustomFlightSound(uri, name)
         }
+        releasePersistedReadPermission(replacedUri)
     }
 
     suspend fun clearFlightBackgroundSoundCustomFile() {

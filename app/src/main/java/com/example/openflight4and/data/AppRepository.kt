@@ -85,6 +85,7 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
     override val currentLocation: Flow<Airport?> = settingsRepository.currentLocation
     val sandboxTimeScale: Flow<Float> = settingsRepository.sandboxTimeScale
     val debugFlightMode: Flow<Boolean> = settingsRepository.debugFlightMode
+    internal val flightSoundSettings = settingsRepository.flightSoundSettings
     val flightBackgroundSoundEnabled: Flow<Boolean> = settingsRepository.flightBackgroundSoundEnabled
     val flightBackgroundSound: Flow<String> = settingsRepository.flightBackgroundSound
     val flightBackgroundSoundCustomUri: Flow<String?> = settingsRepository.flightBackgroundSoundCustomUri
