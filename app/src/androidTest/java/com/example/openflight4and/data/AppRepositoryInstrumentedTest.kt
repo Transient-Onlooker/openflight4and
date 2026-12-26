@@ -143,6 +143,137 @@ class AppRepositoryInstrumentedTest {
     }
 
     @Test
+    fun concurrentRetriesForSameFlightChargeOnlyOnce() = runBlocking {
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 3 }
+
+        val results = (1..8).map {
+            async(Dispatchers.IO) { tickets.consumeTicketForLongFlight("same-flight") }
+        }.map { it.await() }
+
+        assertEquals(1, results.count { it.spent == 1 })
+        assertEquals(7, results.count { it.success && it.spent == 0 })
+        assertEquals(2, tickets.flightTickets.first())
+        assertEquals(1, tickets.ticketHistory.first().size)
+    }
+
+    @Test
+    fun insufficientFundsDoesNotRememberFlightAndRetryCanCharge() = runBlocking {
+        val first = tickets.consumeTicketForLongFlight("retry-flight")
+        assertFalse(first.success)
+        assertNull(store.data.first()[AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS])
+
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        val retry = tickets.consumeTicketForLongFlight("retry-flight")
+
+        assertTrue(retry.success)
+        assertEquals(1, retry.spent)
+        assertEquals(0, tickets.flightTickets.first())
+        assertEquals(1, tickets.ticketHistory.first().size)
+    }
+
+    @Test
+    fun differentFlightsEachChargeAndCreateDistinctEvents() = runBlocking {
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 2 }
+        linkAccount("A")
+
+        val first = tickets.consumeTicketForLongFlight("flight-one")
+        val second = tickets.consumeTicketForLongFlight("flight-two")
+        val events = Json.parseToJsonElement(
+            requireNotNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+        ).jsonArray.map { it.jsonObject.getValue("clientEventId").jsonPrimitive.content }
+
+        assertEquals(1, first.spent)
+        assertEquals(1, second.spent)
+        assertEquals(0, tickets.flightTickets.first())
+        assertEquals(2, tickets.ticketHistory.first().size)
+        assertEquals(2, events.toSet().size)
+    }
+
+    @Test
+    fun chargeRetryAfterOwnerTransitionKeepsOriginalPendingOwnerAndEventId() = runBlocking {
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        linkAccount("A")
+        assertEquals(1, tickets.consumeTicketForLongFlight("owned-flight").spent)
+        val firstPending = requireNotNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+        linkAccount("B")
+
+        val retry = tickets.consumeTicketForLongFlight("owned-flight")
+        val pending = requireNotNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+
+        assertTrue(retry.success)
+        assertEquals(0, retry.spent)
+        assertEquals(firstPending, pending)
+        assertTrue(pending.contains("\"ownerUid\":\"A\""))
+        assertEquals(0, tickets.flightTickets.first())
+        assertEquals(1, tickets.ticketHistory.first().size)
+    }
+
+    @Test
+    fun syncedChargeRemainsIdempotentAfterPendingEventIsRemoved() = runBlocking {
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        linkAccount("A")
+        authenticatedUid = "A"
+        postEvent = { _, _ -> """{"ok":true,"ticketCount":0}""" }
+
+        val first = tickets.consumeTicketForLongFlight("synced-flight")
+        assertEquals(1, first.spent)
+        assertNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+
+        val retry = tickets.consumeTicketForLongFlight("synced-flight")
+        assertTrue(retry.success)
+        assertEquals(0, retry.spent)
+        assertEquals(0, tickets.flightTickets.first())
+        assertEquals(1, tickets.ticketHistory.first().size)
+    }
+
+    @Test
+    fun corruptChargedFlightLedgerFailsClosedAndPreservesOriginalValue() = runBlocking {
+        val corruptLedger = "not-json"
+        store.edit {
+            it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 2
+            it[AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS] = corruptLedger
+        }
+
+        val result = tickets.consumeTicketForLongFlight("corrupt-ledger-flight")
+
+        assertFalse(result.success)
+        assertEquals(0, result.spent)
+        assertEquals(context.getString(R.string.repo_ticket_charge_unavailable), result.message)
+        assertEquals(2, tickets.flightTickets.first())
+        assertTrue(tickets.ticketHistory.first().isEmpty())
+        assertEquals(corruptLedger, store.data.first()[AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS])
+        assertEquals(1, reportedErrors.size)
+    }
+
+    @Test
+    fun serverEventIdCollisionKeepsChargePendingAndDoesNotChargeAgain() = runBlocking {
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        linkAccount("A")
+        authenticatedUid = "A"
+        val eventId = java.util.UUID.nameUUIDFromBytes(
+            "openflight:flight-ticket-charge:collision-flight".toByteArray(Charsets.UTF_8)
+        ).toString()
+        var sends = 0
+        postEvent = { _, body ->
+            sends++
+            assertTrue(body.contains(eventId))
+            """{"ok":false,"error":"Ticket event ID conflict","ticketCount":42}"""
+        }
+
+        val first = tickets.consumeTicketForLongFlight("collision-flight")
+        val pendingAfterFirst = requireNotNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+        val retry = tickets.consumeTicketForLongFlight("collision-flight")
+
+        assertEquals(1, first.spent)
+        assertTrue(retry.success)
+        assertEquals(0, retry.spent)
+        assertEquals(0, tickets.flightTickets.first())
+        assertEquals(1, tickets.ticketHistory.first().size)
+        assertEquals(pendingAfterFirst, store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+        assertEquals(2, sends)
+    }
+
+    @Test
     fun pendingEventsStayWithTheirAccountAndLegacyEventsStayUnsent() = runBlocking {
         val legacy = """{"clientEventId":"legacy","eventCode":"D","delta":1,"title":"","detail":"","createdAt":0}"""
         store.edit { it[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = "[$legacy]" }

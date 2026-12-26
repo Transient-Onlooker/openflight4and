@@ -41,6 +41,7 @@ object AppPreferenceKeys {
     val KEY_ACCOUNT_FIREBASE_UID = stringPreferencesKey("account_firebase_uid")
     val KEY_ACCOUNT_USER_CODE = stringPreferencesKey("account_user_code")
     val KEY_PENDING_TICKET_EVENTS = stringPreferencesKey("pending_ticket_events")
+    val KEY_CHARGED_FLIGHT_IDS = stringPreferencesKey("charged_flight_ids")
     val KEY_DEBUG_FLIGHT_MODE = booleanPreferencesKey("debug_flight_mode")
     val KEY_FLIGHT_BACKGROUND_SOUND_ENABLED = booleanPreferencesKey("flight_background_sound_enabled")
     val KEY_FLIGHT_BACKGROUND_SOUND = stringPreferencesKey("flight_background_sound")

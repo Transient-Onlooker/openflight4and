@@ -368,6 +368,7 @@
     <string name="repo_daily_check_in_title">Check-in</string>
     <string name="repo_daily_check_in_detail">1 ticket has been granted as a check-in reward.</string>
     <string name="repo_ticket_insufficient">Not enough tickets.</string>
+    <string name="repo_ticket_charge_unavailable">Ticket charge could not be verified. Please try again later.</string>
     <string name="repo_ticket_use_title">Ticket used</string>
     <string name="repo_ticket_use_detail">1 ticket was deducted for a flight longer than 10 minutes.</string>
     <string name="repo_ad_reward_title">Ad reward</string>

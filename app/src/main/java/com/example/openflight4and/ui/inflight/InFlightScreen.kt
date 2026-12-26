@@ -694,14 +694,16 @@ fun InFlightScreen(
             return@LaunchedEffect
         }
 
-        val spendResult = repository.consumeTicketForLongFlight()
+        val spendResult = repository.consumeTicketForLongFlight(sessionFlightId)
         if (spendResult.success) {
             if (hasServiceRuntimeState) {
                 FlightService.markTicketCharged()
             } else {
                 fallbackTicketCharged = true
             }
-            Toast.makeText(context, context.getString(R.string.ticket_deducted_after_ten_minutes), Toast.LENGTH_SHORT).show()
+            if (spendResult.spent > 0) {
+                Toast.makeText(context, context.getString(R.string.ticket_deducted_after_ten_minutes), Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

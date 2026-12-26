@@ -90,11 +90,28 @@ internal class TicketRepository(
         }
     }
 
-    suspend fun consumeTicketForLongFlight(): TicketSpendResult {
+    suspend fun consumeTicketForLongFlight(): TicketSpendResult =
+        consumeTicketForLongFlight(UUID.randomUUID().toString())
+
+    suspend fun consumeTicketForLongFlight(flightId: String): TicketSpendResult {
+        require(flightId.isNotBlank()) { "flightId must not be blank" }
         syncPendingTicketEvents()
         var result = TicketSpendResult(success = false, spent = 0, message = context.getString(R.string.repo_ticket_insufficient))
 
         preferencesStore.edit { preferences ->
+            val chargedFlightIds = decodeChargedFlightIds(preferences[AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS])
+            if (chargedFlightIds == null) {
+                result = TicketSpendResult(
+                    success = false,
+                    spent = 0,
+                    message = context.getString(R.string.repo_ticket_charge_unavailable)
+                )
+                return@edit
+            }
+            if (flightId in chargedFlightIds) {
+                result = TicketSpendResult(success = true, spent = 0)
+                return@edit
+            }
             val currentBalance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
             if (currentBalance <= 0) {
                 result = TicketSpendResult(
@@ -107,6 +124,7 @@ internal class TicketRepository(
 
             val updatedBalance = currentBalance - 1
             preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = updatedBalance
+            preferences[AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS] = json.encodeToString(chargedFlightIds + flightId)
             preferences[AppPreferenceKeys.KEY_TICKET_HISTORY] = appendHistoryEntry(
                 preferences[AppPreferenceKeys.KEY_TICKET_HISTORY],
                 FlightTicketHistoryEntry(
@@ -121,10 +139,11 @@ internal class TicketRepository(
                 eventCode = TicketEventCode.FLIGHT_USE,
                 delta = -1,
                 title = context.getString(R.string.repo_ticket_use_title),
-                detail = context.getString(R.string.repo_ticket_use_detail)
+                detail = context.getString(R.string.repo_ticket_use_detail),
+                clientEventId = flightChargeEventId(flightId)
             )
         }
-        if (result.success) syncPendingTicketEvents()
+        if (result.spent > 0) syncPendingTicketEvents()
         return result
     }
 
@@ -334,6 +353,7 @@ internal class TicketRepository(
             preferences.remove(AppPreferenceKeys.KEY_USED_REDEEM_CODES)
             preferences.remove(AppPreferenceKeys.KEY_INSTALLATION_ID)
             preferences.remove(AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS)
+            preferences.remove(AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS)
         }
     }
 
@@ -421,11 +441,12 @@ internal class TicketRepository(
         eventCode: String,
         delta: Int,
         title: String,
-        detail: String
+        detail: String,
+        clientEventId: String = UUID.randomUUID().toString()
     ) {
         val ownerUid = linkedAccountUid() ?: return
         val event = PendingTicketEvent(
-            clientEventId = UUID.randomUUID().toString(),
+            clientEventId = clientEventId,
             eventCode = eventCode,
             delta = delta,
             title = title,
@@ -436,6 +457,16 @@ internal class TicketRepository(
         val current = decodePendingEvents(this[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
         this[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = json.encodeToString(current + event)
     }
+
+    private fun decodeChargedFlightIds(value: String?): Set<String>? = try {
+        if (value == null) emptySet() else json.decodeFromString(value)
+    } catch (e: Exception) {
+        reportDataError("Failed to decode charged flight IDs", e)
+        null
+    }
+
+    private fun flightChargeEventId(flightId: String): String =
+        UUID.nameUUIDFromBytes("openflight:flight-ticket-charge:$flightId".toByteArray(Charsets.UTF_8)).toString()
 
     private fun Preferences.linkedAccountUid(): String? =
         this[AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID]?.takeIf {
