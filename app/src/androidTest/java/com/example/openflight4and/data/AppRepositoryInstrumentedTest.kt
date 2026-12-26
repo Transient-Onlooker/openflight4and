@@ -69,7 +69,10 @@ class AppRepositoryInstrumentedTest {
             preferencesStore = store,
             api = TicketApi { path, token, body ->
                 if (path == "/tickets/events") return@TicketApi postEvent(token, body)
-                if (path == "/tickets/merge") return@TicketApi mergeTickets(token)
+                if (path == "/tickets/merge") {
+                    assertEquals(0, Json.parseToJsonElement(body).jsonObject.getValue("localTicketCount").jsonPrimitive.content.toInt())
+                    return@TicketApi mergeTickets(token)
+                }
                 assertEquals("/redeem", path)
                 assertEquals(expectedRedeemToken, token)
                 val request = Json.parseToJsonElement(body).jsonObject
@@ -339,6 +342,16 @@ class AppRepositoryInstrumentedTest {
         }
         assertEquals(4, tickets.mergeLocalTicketsWithAccount("A", 4))
         assertEquals(0, tickets.flightTickets.first())
+    }
+
+    @Test
+    fun loginDoesNotMergeStaleCachedAccountBalanceIntoServer() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "A"
+        store.edit { it[AppPreferenceKeys.walletBalance("uid_A")] = 10 }
+        mergeTickets = { """{"ok":true,"ticketCount":3}""" }
+        assertEquals(3, tickets.mergeLocalTicketsWithAccount("A", 3))
+        assertEquals(3, tickets.flightTickets.first())
     }
 
     @Test

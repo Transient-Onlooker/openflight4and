@@ -415,16 +415,15 @@ internal class TicketRepository(
                 afterSync[AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))] ?: serverTicketCount
             } else serverTicketCount
         }
-        val localTicketCount = snapshot[AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))] ?: 0
-        val mergedTicketCount = maxOf(serverTicketCount, localTicketCount)
+        val localTicketCount = snapshot[AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))]
         val idToken = getIdToken(ownerUid) ?: return@withLock serverTicketCount
         val confirmedTicketCount = try {
-            mergeTicketsRemote(idToken, mergedTicketCount).ticketCount ?: mergedTicketCount
+            mergeTicketsRemote(idToken, 0).ticketCount ?: serverTicketCount
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             reportDataError("Failed to merge local tickets with account", e)
-            mergedTicketCount
+            localTicketCount ?: serverTicketCount
         }
         val updated = preferencesStore.edit { preferences ->
             if (preferences.linkedAccountUid() == ownerUid) {
