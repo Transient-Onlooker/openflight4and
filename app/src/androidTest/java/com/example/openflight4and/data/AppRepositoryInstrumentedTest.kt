@@ -16,6 +16,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -44,6 +45,7 @@ class AppRepositoryInstrumentedTest {
     val storageDirectory = TemporaryFolder(context.cacheDir)
 
     private val storeJob = SupervisorJob()
+    private val testDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private lateinit var database: AppDatabase
     private lateinit var tickets: TicketRepository
     private lateinit var store: DataStore<Preferences>
@@ -80,6 +82,7 @@ class AppRepositoryInstrumentedTest {
     @After
     fun tearDown() = runBlocking {
         storeJob.cancelAndJoin()
+        testDispatcher.close()
         database.close()
     }
 
@@ -177,11 +180,11 @@ class AppRepositoryInstrumentedTest {
         }
 
         withTimeout(5_000) {
-            val sync = async { tickets.syncPendingTicketEvents() }
+            val sync = async(testDispatcher) { tickets.syncPendingTicketEvents() }
             sendStarted.await()
             linkAccount("B")
             authenticatedUid = null
-            val reward = async { tickets.rewardTicketsFromAd() }
+            val reward = async(testDispatcher) { tickets.rewardTicketsFromAd() }
             store.data.first { prefs ->
                 prefs[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]?.contains("\"ownerUid\":\"B\"") == true
             }
@@ -295,9 +298,9 @@ class AppRepositoryInstrumentedTest {
         }
 
         withTimeout(5_000) {
-            val merging = async { tickets.mergeLocalTicketsWithAccount("A", 5) }
+            val merging = async(testDispatcher) { tickets.mergeLocalTicketsWithAccount("A", 5) }
             mergeStarted.await()
-            val reward = async { tickets.rewardTicketsFromAd() }
+            val reward = async(testDispatcher) { tickets.rewardTicketsFromAd() }
             store.data.first { prefs -> prefs[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] != null }
             releaseMerge.complete(Unit)
             eventStarted.await()
