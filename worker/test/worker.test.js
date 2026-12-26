@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
+import { webcrypto } from "node:crypto";
 import test from "node:test";
 import worker from "../src/index.js";
 
@@ -20,6 +21,50 @@ function versionDatabase(row) {
 
 async function responseBody(response) {
   return response.json();
+}
+
+function localDatabase(database) {
+  return {
+    prepare(sql) {
+      let values = [];
+      return {
+        bind(...params) {
+          values = params;
+          return this;
+        },
+        async first() {
+          return database.prepare(sql).get(...values) ?? null;
+        },
+        async run() {
+          return database.prepare(sql).run(...values);
+        }
+      };
+    },
+    async batch(statements) {
+      return Promise.all(statements.map((statement) => statement.run()));
+    }
+  };
+}
+
+function encodeBase64Url(value) {
+  return Buffer.from(value).toString("base64url");
+}
+
+async function firebaseToken(privateKey, uid, kid) {
+  const header = encodeBase64Url(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }));
+  const payload = encodeBase64Url(JSON.stringify({
+    aud: "local-test",
+    iss: "https://securetoken.google.com/local-test",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    user_id: uid
+  }));
+  const signingInput = `${header}.${payload}`;
+  const signature = await webcrypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    privateKey,
+    new TextEncoder().encode(signingInput)
+  );
+  return `${signingInput}.${encodeBase64Url(Buffer.from(signature))}`;
 }
 
 test("OPTIONS returns the local CORS preflight response", async () => {
@@ -86,4 +131,51 @@ test("version migration preserves an existing version table and rows", async (t)
   const sql = await readFile(new URL("../migrations/0003_app_versions.sql", import.meta.url), "utf8");
   database.exec(sql);
   assert.equal(database.prepare("SELECT recent_version FROM app_versions WHERE platform = 'android'").get().recent_version, "1.1");
+});
+
+test("duplicate ticket event returns the owner's current balance and rejects another owner", async (t) => {
+  const database = new DatabaseSync(":memory:");
+  t.after(() => database.close());
+  for (const migration of ["0001_accounts_and_tickets.sql", "0002_ticket_event_codes.sql", "0003_app_versions.sql"]) {
+    database.exec(await readFile(new URL(`../migrations/${migration}`, import.meta.url), "utf8"));
+  }
+  database.exec("INSERT INTO users (firebase_uid, user_code) VALUES ('owner', 'OF-AAAA-BBBB'), ('other', 'OF-CCCC-DDDD')");
+  database.exec("INSERT INTO user_tickets (firebase_uid, ticket_count) VALUES ('owner', 18), ('other', 7)");
+  database.exec("INSERT INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id) VALUES ('owner', 'C', 2, 12, 'replayed-event')");
+
+  const { publicKey, privateKey } = await webcrypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const kid = "local-test-key";
+  const jwk = await webcrypto.subtle.exportKey("jwk", publicKey);
+  jwk.kid = kid;
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ keys: [jwk] }), {
+    headers: { "cache-control": "max-age=3600" }
+  }));
+
+  const env = { DB: localDatabase(database), FIREBASE_PROJECT_ID: "local-test" };
+  const makeRequest = async (uid, delta = 2) => new Request("https://worker.test/tickets/events", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${await firebaseToken(privateKey, uid, kid)}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ clientEventId: "replayed-event", eventCode: "C", delta })
+  });
+
+  const ownedResponse = await worker.fetch(await makeRequest("owner"), env);
+  assert.equal(ownedResponse.status, 200);
+  assert.deepEqual(await responseBody(ownedResponse), { ok: true, ticketCount: 18 });
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM ticket_events WHERE client_event_id = 'replayed-event'").get().count, 1);
+
+  const mismatchedResponse = await worker.fetch(await makeRequest("owner", 5), env);
+  assert.equal(mismatchedResponse.status, 409);
+  assert.deepEqual(await responseBody(mismatchedResponse), { ok: false, error: "Client event ID already used" });
+
+  const foreignResponse = await worker.fetch(await makeRequest("other"), env);
+  assert.equal(foreignResponse.status, 409);
+  assert.deepEqual(await responseBody(foreignResponse), { ok: false, error: "Client event ID already used" });
+  assert.equal(database.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = 'other'").get().ticket_count, 7);
 });
