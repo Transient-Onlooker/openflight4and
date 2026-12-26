@@ -15,9 +15,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
 class FakeAppRepository(
-    private val airports: List<Airport> = emptyList()
+    initialAirports: List<Airport> = emptyList()
 ) : AppRepositoryDataSource {
-    override val airports = MutableStateFlow<AirportLoadState>(AirportLoadState.Loaded(airports))
+    override val airports = MutableStateFlow<AirportLoadState>(AirportLoadState.Loaded(initialAirports))
 
     override fun getString(resId: Int, vararg formatArgs: Any): String {
         return when (resId) {
