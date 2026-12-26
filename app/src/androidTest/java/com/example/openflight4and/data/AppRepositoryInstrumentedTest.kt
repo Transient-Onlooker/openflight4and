@@ -48,6 +48,7 @@ class AppRepositoryInstrumentedTest {
     private lateinit var store: DataStore<Preferences>
     private var authenticatedUid: String? = null
     private var postEvent: suspend (String?, String) -> String = { _, _ -> error("Unexpected ticket event") }
+    private var mergeTickets: suspend (String?) -> String = { error("Unexpected ticket merge") }
     private var redeemResponse: () -> String = { """{"ok":true,"rewardAmount":10}""" }
     private val reportedErrors = mutableListOf<Throwable>()
 
@@ -64,6 +65,7 @@ class AppRepositoryInstrumentedTest {
             preferencesStore = store,
             api = TicketApi { path, token, body ->
                 if (path == "/tickets/events") return@TicketApi postEvent(token, body)
+                if (path == "/tickets/merge") return@TicketApi mergeTickets(token)
                 assertEquals("/redeem", path)
                 assertNull(token)
                 val request = Json.parseToJsonElement(body).jsonObject
@@ -198,6 +200,24 @@ class AppRepositoryInstrumentedTest {
             it[AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID] = uid
             it[AppPreferenceKeys.KEY_ACCOUNT_USER_CODE] = "code-$uid"
         }
+    }
+
+    @Test
+    fun loginMergeMatchesAccountAndIgnoresResponseAfterAccountSwitch() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "B"
+        assertEquals(4, tickets.mergeLocalTicketsWithAccount("A", 4))
+        assertEquals(0, tickets.flightTickets.first())
+
+        authenticatedUid = "A"
+        mergeTickets = { token ->
+            assertEquals("token-A", token)
+            linkAccount("B")
+            authenticatedUid = "B"
+            """{"ok":true,"ticketCount":42}"""
+        }
+        assertEquals(4, tickets.mergeLocalTicketsWithAccount("A", 4))
+        assertEquals(0, tickets.flightTickets.first())
     }
 
     @Test

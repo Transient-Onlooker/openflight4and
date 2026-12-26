@@ -253,7 +253,9 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
     suspend fun signInWithGoogle(activityContext: Context): AccountActionResult {
         val result = accountRepository.signInWithGoogle(activityContext)
         if (result is AccountActionResult.Success) {
-            val mergedTicketCount = ticketRepository.mergeLocalTicketsWithAccount(result.ticketCount)
+            val mergedTicketCount = ticketRepository.mergeLocalTicketsWithAccount(
+                result.account.firebaseUid, result.ticketCount
+            )
             return result.copy(ticketCount = mergedTicketCount)
         }
         return result

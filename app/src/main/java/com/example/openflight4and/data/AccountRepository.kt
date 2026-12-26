@@ -94,7 +94,7 @@ class AccountRepository(
             return AccountActionResult.Error("Firebase 로그인에 실패했습니다.")
         } ?: return AccountActionResult.Error("Firebase 사용자 정보를 가져오지 못했습니다.")
 
-        val idToken = getIdTokenOrNull()
+        val idToken = getIdTokenOrNull(expectedUid = firebaseUser.uid)
             ?: return AccountActionResult.Error("로그인 토큰을 가져오지 못했습니다.")
 
         val session = try {
@@ -108,12 +108,16 @@ class AccountRepository(
             return AccountActionResult.Error(session.error ?: "계정 서버 응답이 올바르지 않습니다.")
         }
 
-        if (session.firebaseUid.isNullOrBlank() || session.userCode.isNullOrBlank() || session.ticketCount == null) {
+        if (session.firebaseUid != firebaseUser.uid ||
+            firebaseAuth.currentUser?.uid != firebaseUser.uid ||
+            session.userCode.isNullOrBlank() ||
+            session.ticketCount == null
+        ) {
             return AccountActionResult.Error("계정 서버 응답이 올바르지 않습니다.")
         }
 
         val signedIn = AccountState.SignedIn(
-            firebaseUid = session.firebaseUid.ifBlank { firebaseUser.uid },
+            firebaseUid = firebaseUser.uid,
             userCode = session.userCode
         )
         saveAccount(signedIn)

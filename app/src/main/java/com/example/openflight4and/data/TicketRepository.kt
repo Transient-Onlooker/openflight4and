@@ -373,23 +373,26 @@ internal class TicketRepository(
         }
     }
 
-    suspend fun mergeLocalTicketsWithAccount(serverTicketCount: Int): Int {
-        val localTicketCount = flightTickets.first()
+    suspend fun mergeLocalTicketsWithAccount(ownerUid: String, serverTicketCount: Int): Int {
+        val snapshot = preferencesStore.data.first()
+        if (snapshot.linkedAccountUid() != ownerUid) return serverTicketCount
+        val localTicketCount = snapshot[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
         val mergedTicketCount = maxOf(serverTicketCount, localTicketCount)
-        val idToken = getIdToken(null)
-        val confirmedTicketCount = if (idToken == null) {
+        val idToken = getIdToken(ownerUid) ?: return serverTicketCount
+        val confirmedTicketCount = try {
+            mergeTicketsRemote(idToken, mergedTicketCount).ticketCount ?: mergedTicketCount
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reportDataError("Failed to merge local tickets with account", e)
             mergedTicketCount
-        } else {
-            try {
-                mergeTicketsRemote(idToken, mergedTicketCount).ticketCount ?: mergedTicketCount
-            } catch (e: Exception) {
-                reportDataError("Failed to merge local tickets with account", e)
-                mergedTicketCount
+        }
+        val updated = preferencesStore.edit { preferences ->
+            if (preferences.linkedAccountUid() == ownerUid) {
+                preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = confirmedTicketCount
             }
         }
-        preferencesStore.edit { preferences ->
-            preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = confirmedTicketCount
-        }
+        if (updated.linkedAccountUid() != ownerUid) return serverTicketCount
         syncPendingTicketEvents()
         return confirmedTicketCount
     }
