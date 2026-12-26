@@ -14,6 +14,8 @@ internal class FlightClock(
 
     fun elapsedSeconds(): Long = (progressAt(elapsedRealtime()) / 1000.0).toLong()
 
+    fun isComplete(elapsedSeconds: Long): Boolean = !paused && elapsedSeconds >= totalSeconds
+
     fun setPaused(paused: Boolean): Long {
         val now = elapsedRealtime()
         anchorProgress = progressAt(now)

@@ -1,6 +1,8 @@
 package com.example.openflight4and.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FlightClockTest {
@@ -50,5 +52,16 @@ class FlightClockTest {
         now = 21_000
         assertEquals(600L, clock.elapsedSeconds())
         assertEquals(600L, clock.seekTo(601))
+    }
+
+    @Test
+    fun seekingToEndWhilePausedCompletesOnlyAfterResume() {
+        val clock = FlightClock(600, 1f) { now }
+        clock.setPaused(true)
+        val elapsed = clock.seekTo(600)
+        assertFalse(clock.isComplete(elapsed))
+        now += 10_000
+        assertFalse(clock.isComplete(clock.elapsedSeconds()))
+        assertTrue(clock.isComplete(clock.setPaused(false)))
     }
 }

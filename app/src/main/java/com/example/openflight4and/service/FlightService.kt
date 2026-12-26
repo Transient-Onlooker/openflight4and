@@ -401,7 +401,7 @@ class FlightService : Service() {
                     _secondsElapsed = elapsed
                     publishRuntimeState()
                 }
-                if (_secondsElapsed >= _totalSeconds) break
+                if (clock.isComplete(elapsed)) break
 
                 val now = SystemClock.elapsedRealtime()
                 if (!_isPaused && !_isInFlightScreenVisible &&
