@@ -44,7 +44,10 @@ jobs:
 
       - name: Run Worker Tests
         working-directory: worker
-        run: npm test
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run test:d1
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew

@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test/worker.test.js",
+    "test:d1": "node --test integration/d1.test.js",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },

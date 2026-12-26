@@ -28,5 +28,6 @@ local.properties
 push.bat
 /docs/code-index/
 /worker/.wrangler/
+/worker/node_modules/
 /worker/worker-tail.err.log
 /worker/worker-tail.out.log
