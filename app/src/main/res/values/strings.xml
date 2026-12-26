@@ -209,6 +209,11 @@
     <string name="tickets_redeem_action">Redeem</string>
     <string name="tickets_history_title">Ticket history</string>
     <string name="tickets_history_empty">No ticket history yet.</string>
+    <string name="tickets_legacy_title">Legacy ticket data</string>
+    <string name="tickets_legacy_unattributed">This stored data has no account attribution. It remains on this device when you switch accounts.</string>
+    <string name="tickets_legacy_not_spendable">Not spendable. This data will not be transferred or deleted automatically.</string>
+    <string name="tickets_legacy_balance">Stored legacy balance: %1$d</string>
+    <string name="tickets_legacy_history_corrupted">Legacy ticket history could not be read because its stored data is corrupted. The original stored data has been left unchanged.</string>
     <string name="tickets_ad_dialog_title">Preparing ad</string>
     <string name="tickets_ad_dialog_description">The rewarded ad is loading. The ticket is granted only after the ad reward callback succeeds.</string>
     <string name="tickets_ad_reward_unavailable">Rewarded ad is not available right now.</string>

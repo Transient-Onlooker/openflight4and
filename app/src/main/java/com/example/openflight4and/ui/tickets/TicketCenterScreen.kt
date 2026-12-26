@@ -298,6 +298,34 @@ fun TicketCenterScreen(
                 }
             }
 
+            if (uiState.legacyTicketData.hasData) {
+                item {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(stringResource(R.string.tickets_legacy_title), color = Color.White,
+                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.tickets_legacy_unattributed), color = FlightGray,
+                                style = MaterialTheme.typography.bodySmall)
+                            Text(stringResource(R.string.tickets_legacy_not_spendable), color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            uiState.legacyTicketData.balance?.let { balance ->
+                                Text(stringResource(R.string.tickets_legacy_balance, balance), color = Color.White)
+                            }
+                            if (uiState.legacyTicketData.historyCorrupted) {
+                                Text(stringResource(R.string.tickets_legacy_history_corrupted), color = MaterialTheme.colorScheme.error)
+                            } else {
+                                uiState.legacyTicketData.history.forEach { entry ->
+                                    TicketHistoryItem(entry = entry)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Spacer(modifier = Modifier.height(24.dp))
             }

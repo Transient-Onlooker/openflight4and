@@ -43,6 +43,15 @@ internal class TicketRepository(
         val owner = preferences.walletOwner()
         decodeTicketHistory(preferences[AppPreferenceKeys.walletHistory(owner)]).sortedByDescending { it.timestamp }
     }
+    val legacyTicketData: Flow<LegacyTicketData> = preferencesStore.data.map { preferences ->
+        val rawHistory = preferences[AppPreferenceKeys.KEY_TICKET_HISTORY]
+        val decoded = decodeLegacyTicketHistory(rawHistory)
+        LegacyTicketData(
+            balance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS],
+            history = decoded.first,
+            historyCorrupted = decoded.second
+        )
+    }
 
     suspend fun claimDailyCheckIn(): DailyCheckInResult {
         var result: DailyCheckInResult = DailyCheckInResult.Error(context.getString(R.string.repo_daily_check_in_already_done))
@@ -236,6 +245,16 @@ internal class TicketRepository(
         } catch (e: Exception) {
             reportDataError("Failed to decode ticket history", e)
             emptyList()
+        }
+    }
+
+    private fun decodeLegacyTicketHistory(value: String?): Pair<List<FlightTicketHistoryEntry>, Boolean> {
+        if (value == null) return emptyList<FlightTicketHistoryEntry>() to false
+        return try {
+            Json.decodeFromString<List<FlightTicketHistoryEntry>>(value) to false
+        } catch (e: Exception) {
+            reportDataError("Failed to decode legacy ticket history", e)
+            emptyList<FlightTicketHistoryEntry>() to true
         }
     }
 

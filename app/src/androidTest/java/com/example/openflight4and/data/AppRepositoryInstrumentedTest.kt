@@ -260,6 +260,21 @@ class AppRepositoryInstrumentedTest {
     }
 
     @Test
+    fun malformedLegacyHistoryRemainsAvailableForRecoveryAcrossAccountSwitch() = runBlocking {
+        store.edit {
+            it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 9
+            it[AppPreferenceKeys.KEY_TICKET_HISTORY] = "{invalid"
+        }
+        linkAccount("A")
+        val legacy = tickets.legacyTicketData.first()
+        assertEquals(9, legacy.balance)
+        assertTrue(legacy.historyCorrupted)
+        assertEquals("{invalid", store.data.first()[AppPreferenceKeys.KEY_TICKET_HISTORY])
+        linkAccount("B")
+        assertEquals(legacy, tickets.legacyTicketData.first())
+    }
+
+    @Test
     fun dailyAndAdRewardLimitsRemainDeviceSharedAcrossAccountSwitch() = runBlocking {
         linkAccount("A")
         assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
