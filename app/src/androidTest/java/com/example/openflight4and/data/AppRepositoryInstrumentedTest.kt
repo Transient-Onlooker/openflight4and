@@ -1,6 +1,9 @@
 package com.example.openflight4and.data
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -9,12 +12,16 @@ import com.example.openflight4and.data.local.AppDatabase
 import com.example.openflight4and.model.FlightSession
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -38,21 +45,25 @@ class AppRepositoryInstrumentedTest {
     private val storeJob = SupervisorJob()
     private lateinit var database: AppDatabase
     private lateinit var tickets: TicketRepository
+    private lateinit var store: DataStore<Preferences>
+    private var authenticatedUid: String? = null
+    private var postEvent: suspend (String?, String) -> String = { _, _ -> error("Unexpected ticket event") }
     private var redeemResponse: () -> String = { """{"ok":true,"rewardAmount":10}""" }
     private val reportedErrors = mutableListOf<Throwable>()
 
     @Before
     fun setUp() {
         database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + storeJob)) {
+        store = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + storeJob)) {
             storageDirectory.root.resolve("tickets.preferences_pb")
         }
         tickets = TicketRepository(
             context,
-            getIdToken = { null },
+            getIdToken = { uid -> authenticatedUid?.takeIf { it == uid }?.let { "token-$it" } },
             reportDataError = { _, error -> reportedErrors += error },
             preferencesStore = store,
             api = TicketApi { path, token, body ->
+                if (path == "/tickets/events") return@TicketApi postEvent(token, body)
                 assertEquals("/redeem", path)
                 assertNull(token)
                 val request = Json.parseToJsonElement(body).jsonObject
@@ -108,6 +119,85 @@ class AppRepositoryInstrumentedTest {
         assertEquals(0, tickets.flightTickets.first())
         assertEquals(setOf(-1, 1), tickets.ticketHistory.first().map { it.amount }.toSet())
         assertEquals(2, tickets.ticketHistory.first().size)
+    }
+
+    @Test
+    fun pendingEventsStayWithTheirAccountAndLegacyEventsStayUnsent() = runBlocking {
+        val legacy = """{"clientEventId":"legacy","eventCode":"D","delta":1,"title":"","detail":"","createdAt":0}"""
+        store.edit { it[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = "[$legacy]" }
+        linkAccount("A")
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+
+        linkAccount("B")
+        authenticatedUid = "B"
+        tickets.syncPendingTicketEvents()
+
+        linkAccount("A")
+        authenticatedUid = "A"
+        postEvent = { token, body ->
+            assertEquals("token-A", token)
+            assertFalse(body.contains("legacy"))
+            """{"ok":true,"ticketCount":1}"""
+        }
+        tickets.syncPendingTicketEvents()
+        val pending = store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
+        assertEquals(Json.parseToJsonElement("[$legacy]"), Json.parseToJsonElement(requireNotNull(pending)))
+    }
+
+    @Test
+    fun responseForPreviousAccountDoesNotRemoveNewEventsOrOverwriteBalance() = runBlocking {
+        linkAccount("A")
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+        authenticatedUid = "A"
+        val sendStarted = CompletableDeferred<Unit>()
+        val releaseResponse = CompletableDeferred<Unit>()
+        postEvent = { token, _ ->
+            assertEquals("token-A", token)
+            sendStarted.complete(Unit)
+            releaseResponse.await()
+            """{"ok":true,"ticketCount":99}"""
+        }
+
+        withTimeout(5_000) {
+            val sync = async { tickets.syncPendingTicketEvents() }
+            sendStarted.await()
+            linkAccount("B")
+            authenticatedUid = null
+            val reward = async { tickets.rewardTicketsFromAd() }
+            store.data.first { prefs ->
+                prefs[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]?.contains("\"ownerUid\":\"B\"") == true
+            }
+            releaseResponse.complete(Unit)
+            sync.await()
+            assertEquals(1, reward.await().grantedAmount)
+        }
+
+        assertEquals(2, tickets.flightTickets.first())
+        val pending = requireNotNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+        assertTrue(pending.contains("\"ownerUid\":\"B\""))
+        assertFalse(pending.contains("\"ownerUid\":\"A\""))
+    }
+
+    @Test
+    fun addingOfflineEventDoesNotDropEventsBeyondPreviousQueueLimit() = runBlocking {
+        linkAccount("A")
+        val original = (1..200).joinToString(",", "[", "]") { id ->
+            """{"clientEventId":"event-$id","eventCode":"D","delta":1,"title":"","detail":"","createdAt":0,"ownerUid":"A"}"""
+        }
+        store.edit { it[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = original }
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+
+        val pending = requireNotNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+        val events = Json.parseToJsonElement(pending).jsonArray
+        assertEquals(201, events.size)
+        assertEquals("event-1", events.first().jsonObject.getValue("clientEventId").jsonPrimitive.content)
+    }
+
+    private suspend fun linkAccount(uid: String) {
+        store.edit {
+            it[AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID] = uid
+            it[AppPreferenceKeys.KEY_ACCOUNT_USER_CODE] = "code-$uid"
+        }
     }
 
     @Test

@@ -16,6 +16,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -119,11 +120,14 @@ class AccountRepository(
         return AccountActionResult.Success(signedIn, session.ticketCount)
     }
 
-    suspend fun getIdTokenOrNull(forceRefresh: Boolean = false): String? {
+    suspend fun getIdTokenOrNull(forceRefresh: Boolean = false, expectedUid: String? = null): String? {
         if (!ensureFirebaseInitialized()) return null
         val user = FirebaseAuth.getInstance().currentUser ?: return null
+        if (expectedUid != null && user.uid != expectedUid) return null
         return try {
             user.getIdToken(forceRefresh).await().token
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             reportDataError("Failed to get Firebase ID token", e)
             null

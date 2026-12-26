@@ -2,27 +2,35 @@ package com.example.openflight4and.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import com.example.openflight4and.R
 import com.example.openflight4and.model.FlightTicketHistoryEntry
 import java.time.LocalDate
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 internal class TicketRepository(
     private val context: Context,
-    private val getIdToken: suspend () -> String?,
+    private val getIdToken: suspend (expectedUid: String?) -> String?,
     private val reportDataError: (String, Throwable) -> Unit,
     private val preferencesStore: DataStore<Preferences> = context.dataStore,
     private val api: TicketApi = HttpTicketApi
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+
+    companion object {
+        private val syncLock = Mutex()
+    }
 
     val flightTickets: Flow<Int> = preferencesStore.data.map { preferences ->
         preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
@@ -35,7 +43,6 @@ internal class TicketRepository(
     }
 
     suspend fun claimDailyCheckIn(): DailyCheckInResult {
-        syncPendingTicketEventsIfSignedIn()
         var result: DailyCheckInResult = DailyCheckInResult.Error(context.getString(R.string.repo_daily_check_in_already_done))
         val today = LocalDate.now().toString()
 
@@ -59,16 +66,14 @@ internal class TicketRepository(
                 )
             )
             result = DailyCheckInResult.Success(1)
-        }
-
-        if (result is DailyCheckInResult.Success) {
-            syncOrQueueTicketEvent(
+            preferences.enqueueTicketEvent(
                 eventCode = TicketEventCode.DAILY_CHECK_IN,
                 delta = 1,
                 title = context.getString(R.string.repo_daily_check_in_title),
                 detail = context.getString(R.string.repo_daily_check_in_detail)
             )
         }
+        if (result is DailyCheckInResult.Success) syncPendingTicketEvents()
         return result
     }
 
@@ -86,7 +91,7 @@ internal class TicketRepository(
     }
 
     suspend fun consumeTicketForLongFlight(): TicketSpendResult {
-        syncPendingTicketEventsIfSignedIn()
+        syncPendingTicketEvents()
         var result = TicketSpendResult(success = false, spent = 0, message = context.getString(R.string.repo_ticket_insufficient))
 
         preferencesStore.edit { preferences ->
@@ -112,16 +117,14 @@ internal class TicketRepository(
                 )
             )
             result = TicketSpendResult(success = true, spent = 1)
-        }
-
-        if (result.success && result.spent > 0) {
-            syncOrQueueTicketEvent(
+            preferences.enqueueTicketEvent(
                 eventCode = TicketEventCode.FLIGHT_USE,
-                delta = -result.spent,
+                delta = -1,
                 title = context.getString(R.string.repo_ticket_use_title),
                 detail = context.getString(R.string.repo_ticket_use_detail)
             )
         }
+        if (result.success) syncPendingTicketEvents()
         return result
     }
 
@@ -150,7 +153,7 @@ internal class TicketRepository(
     }
 
     suspend fun redeemCode(code: String): RedeemCodeResult {
-        syncPendingTicketEventsIfSignedIn()
+        syncPendingTicketEvents()
         val normalized = code.trim().lowercase()
         if (normalized.isBlank()) {
             return RedeemCodeResult.Error(context.getString(R.string.repo_redeem_enter_code))
@@ -214,9 +217,7 @@ internal class TicketRepository(
     }
 
     private suspend fun rewardTicketFromAdInternal(detailResId: Int): AdTicketRewardResult {
-        syncPendingTicketEventsIfSignedIn()
         val today = LocalDate.now().toString()
-        var grantedAdsRequired = 0
         var result = AdTicketRewardResult(
             grantedAmount = 0,
             remainingAdsUntilNextTicket = 1,
@@ -263,7 +264,12 @@ internal class TicketRepository(
                     remainingAdsUntilNextTicket = nextRequired,
                     currentTierAdsRequired = adsRequired
                 )
-                grantedAdsRequired = adsRequired
+                preferences.enqueueTicketEvent(
+                    eventCode = TicketEventCode.AD_REWARD,
+                    delta = rewardAmount,
+                    title = context.getString(R.string.repo_ad_reward_title),
+                    detail = context.getString(detailResId, adsRequired)
+                )
             } else {
                 preferences[AppPreferenceKeys.KEY_AD_REWARD_PROGRESS] = updatedProgress
                 result = AdTicketRewardResult(
@@ -274,14 +280,7 @@ internal class TicketRepository(
             }
         }
 
-        if (result.grantedAmount > 0) {
-            syncOrQueueTicketEvent(
-                eventCode = TicketEventCode.AD_REWARD,
-                delta = result.grantedAmount,
-                title = context.getString(R.string.repo_ad_reward_title),
-                detail = context.getString(detailResId, grantedAdsRequired)
-            )
-        }
+        if (result.grantedAmount > 0) syncPendingTicketEvents()
         return result
     }
 
@@ -295,7 +294,7 @@ internal class TicketRepository(
 
     private suspend fun redeemCodeRemote(code: String, installationId: String): RedeemApiResponse =
         json.decodeFromString(
-            api.post("/redeem", getIdToken(), json.encodeToString(RedeemApiRequest(code.uppercase(), installationId)))
+            api.post("/redeem", getIdToken(null), json.encodeToString(RedeemApiRequest(code.uppercase(), installationId)))
         )
 
     private fun mapRedeemError(error: String?): String {
@@ -336,38 +335,40 @@ internal class TicketRepository(
         }
     }
 
-    suspend fun syncPendingTicketEvents() {
-        val idToken = getIdToken() ?: return
-        val pendingEvents = preferencesStore.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
-            ?.let(::decodePendingEvents)
-            .orEmpty()
-        if (pendingEvents.isEmpty()) return
+    suspend fun syncPendingTicketEvents() = syncLock.withLock {
+        val snapshot = preferencesStore.data.first()
+        val ownerUid = snapshot.linkedAccountUid() ?: return@withLock
+        val events = decodePendingEvents(snapshot[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+            .filter { it.ownerUid == ownerUid }
+        if (events.isEmpty()) return@withLock
+        val idToken = getIdToken(ownerUid) ?: return@withLock
 
-        val remaining = mutableListOf<PendingTicketEvent>()
-        var latestTicketCount: Int? = null
-        pendingEvents.forEach { event ->
+        for (event in events) {
+            if (preferencesStore.data.first().linkedAccountUid() != ownerUid) break
             val response = try {
                 postTicketEvent(idToken, event)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 reportDataError("Failed to sync pending ticket event", e)
-                remaining += event
-                return@forEach
+                break
             }
-            if (response.ok && response.ticketCount != null) {
-                latestTicketCount = response.ticketCount
-            } else {
-                remaining += event
-            }
-        }
+            val confirmed = response.ticketCount ?: break
+            if (!response.ok) break
 
-        preferencesStore.edit { preferences ->
-            if (latestTicketCount != null) {
-                preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = latestTicketCount!!
-            }
-            if (remaining.isEmpty()) {
-                preferences.remove(AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS)
-            } else {
-                preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = json.encodeToString(remaining)
+            preferencesStore.edit { preferences ->
+                val current = decodePendingEvents(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+                val remaining = current.filterNot { it.ownerUid == ownerUid && it.clientEventId == event.clientEventId }
+                if (remaining.size == current.size) return@edit
+                if (remaining.isEmpty()) {
+                    preferences.remove(AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS)
+                } else {
+                    preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = json.encodeToString(remaining)
+                }
+                if (preferences.linkedAccountUid() == ownerUid) {
+                    val pendingDelta = remaining.filter { it.ownerUid == ownerUid }.sumOf { it.delta }
+                    preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = (confirmed + pendingDelta).coerceAtLeast(0)
+                }
             }
         }
     }
@@ -375,7 +376,7 @@ internal class TicketRepository(
     suspend fun mergeLocalTicketsWithAccount(serverTicketCount: Int): Int {
         val localTicketCount = flightTickets.first()
         val mergedTicketCount = maxOf(serverTicketCount, localTicketCount)
-        val idToken = getIdToken()
+        val idToken = getIdToken(null)
         val confirmedTicketCount = if (idToken == null) {
             mergedTicketCount
         } else {
@@ -393,61 +394,30 @@ internal class TicketRepository(
         return confirmedTicketCount
     }
 
-    private suspend fun syncOrQueueTicketEvent(
+    private fun MutablePreferences.enqueueTicketEvent(
         eventCode: String,
         delta: Int,
         title: String,
         detail: String
     ) {
-        syncPendingTicketEventsIfSignedIn()
-        val idToken = getIdToken()
+        val ownerUid = linkedAccountUid() ?: return
         val event = PendingTicketEvent(
             clientEventId = UUID.randomUUID().toString(),
             eventCode = eventCode,
             delta = delta,
             title = title,
             detail = detail,
-            createdAt = System.currentTimeMillis()
+            createdAt = System.currentTimeMillis(),
+            ownerUid = ownerUid
         )
-        if (idToken == null) {
-            if (hasLinkedAccount()) {
-                queuePendingTicketEvent(event)
-            }
-            return
-        }
-        try {
-            val response = postTicketEvent(idToken, event)
-            if (response.ok && response.ticketCount != null) {
-                preferencesStore.edit { preferences ->
-                    preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = response.ticketCount
-                }
-                syncPendingTicketEvents()
-                return
-            }
-        } catch (e: Exception) {
-            reportDataError("Failed to sync ticket event", e)
-        }
-        queuePendingTicketEvent(event)
+        val current = decodePendingEvents(this[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+        this[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = json.encodeToString(current + event)
     }
 
-    private suspend fun syncPendingTicketEventsIfSignedIn() {
-        if (!hasLinkedAccount()) return
-        syncPendingTicketEvents()
-    }
-
-    private suspend fun hasLinkedAccount(): Boolean {
-        val preferences = preferencesStore.data.first()
-        return !preferences[AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID].isNullOrBlank() &&
-            !preferences[AppPreferenceKeys.KEY_ACCOUNT_USER_CODE].isNullOrBlank()
-    }
-
-    private suspend fun queuePendingTicketEvent(event: PendingTicketEvent) {
-        preferencesStore.edit { preferences ->
-            val current = decodePendingEvents(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]).toMutableList()
-            current += event
-            preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = json.encodeToString(current.takeLast(200))
+    private fun Preferences.linkedAccountUid(): String? =
+        this[AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID]?.takeIf {
+            it.isNotBlank() && !this[AppPreferenceKeys.KEY_ACCOUNT_USER_CODE].isNullOrBlank()
         }
-    }
 
     private fun decodePendingEvents(value: String?): List<PendingTicketEvent> {
         return try {
@@ -459,7 +429,7 @@ internal class TicketRepository(
     }
 
     private suspend fun postTicketEvent(idToken: String, event: PendingTicketEvent): TicketEventApiResponse =
-        json.decodeFromString(api.post("/tickets/events", idToken, json.encodeToString(event)))
+        json.decodeFromString(api.post("/tickets/events", idToken, json.encodeToString(event.copy(ownerUid = null))))
 
     private suspend fun mergeTicketsRemote(idToken: String, localTicketCount: Int): TicketEventApiResponse =
         json.decodeFromString(
@@ -499,7 +469,8 @@ private data class PendingTicketEvent(
     val delta: Int,
     val title: String,
     val detail: String,
-    val createdAt: Long
+    val createdAt: Long,
+    val ownerUid: String? = null
 )
 
 @Serializable
