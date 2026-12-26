@@ -72,23 +72,20 @@ async function handleTicketMerge(request, env) {
   await ensureUser(env, uid);
   const body = await request.json().catch(() => ({}));
   const localTicketCount = safeInt(body.localTicketCount, 0);
-  const current = await ensureTicketRow(env, uid);
-  const ticketCount = Math.max(current.ticket_count, localTicketCount);
-  const clientEventId = `merge:${uid}:${Date.now()}`;
-  const delta = ticketCount - current.ticket_count;
-  const statements = [
-    env.DB.prepare("UPDATE user_tickets SET ticket_count = ?, updated_at = CURRENT_TIMESTAMP WHERE firebase_uid = ?")
-      .bind(ticketCount, uid)
-  ];
-  if (delta !== 0) {
-    statements.push(
-      env.DB.prepare(
-        "INSERT INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, detail) VALUES (?, 'I', ?, ?, ?, ?)"
-      ).bind(uid, delta, ticketCount, clientEventId, `Login merge local=${localTicketCount} server=${current.ticket_count}`)
-    );
-  }
-  await env.DB.batch(statements);
-  return jsonResponse({ ok: true, ticketCount });
+  await ensureTicketRow(env, uid);
+  const clientEventId = `merge:${uid}:${crypto.randomUUID()}`;
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, detail) " +
+      "SELECT firebase_uid, 'I', ? - ticket_count, ?, ?, ? || ticket_count FROM user_tickets " +
+      "WHERE firebase_uid = ? AND ticket_count < ?"
+    ).bind(localTicketCount, localTicketCount, clientEventId, `Login merge local=${localTicketCount} server=`, uid, localTicketCount),
+    env.DB.prepare(
+      "UPDATE user_tickets SET ticket_count = MAX(ticket_count, ?), updated_at = CURRENT_TIMESTAMP WHERE firebase_uid = ?"
+    ).bind(localTicketCount, uid)
+  ]);
+  const current = await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = ?").bind(uid).first();
+  return jsonResponse({ ok: true, ticketCount: current.ticket_count });
 }
 
 async function handleTicketEvent(request, env) {
