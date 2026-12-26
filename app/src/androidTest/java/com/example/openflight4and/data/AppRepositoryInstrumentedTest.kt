@@ -346,12 +346,64 @@ class AppRepositoryInstrumentedTest {
         linkAccount("A")
         assertEquals(0, tickets.flightTickets.first())
         signOutFromStore()
-        assertEquals(0, tickets.flightTickets.first())
+        assertEquals(9, tickets.flightTickets.first())
+        assertTrue(tickets.canStartFlight().success)
         assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
         val preferences = store.data.first()
-        assertEquals(1, preferences[AppPreferenceKeys.walletBalance("anonymous")])
+        assertEquals(10, preferences[AppPreferenceKeys.walletBalance("legacy_local")])
         assertEquals(9, preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS])
+        assertNull(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
         linkAccount("B")
+        assertEquals(0, tickets.flightTickets.first())
+    }
+
+    @Test
+    fun legacyWalletRemainsLocalAcrossAccountSwitchAndDoesNotSeedTwice() = runBlocking {
+        val originalHistory = "[]"
+        store.edit {
+            it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 4
+            it[AppPreferenceKeys.KEY_TICKET_HISTORY] = originalHistory
+            it[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] =
+                """[{"clientEventId":"ownerless","eventCode":"D","delta":1,"title":"","detail":"","createdAt":0}]"""
+        }
+        linkAccount("A")
+        assertEquals(0, tickets.flightTickets.first())
+        signOutFromStore()
+        assertEquals(4, tickets.flightTickets.first())
+        assertEquals(1, tickets.consumeTicketForLongFlight().spent)
+        assertEquals(3, tickets.flightTickets.first())
+        linkAccount("B")
+        assertEquals(0, tickets.flightTickets.first())
+        signOutFromStore()
+        assertEquals(3, tickets.flightTickets.first())
+        tickets.syncPendingTicketEvents()
+
+        val preferences = store.data.first()
+        assertEquals(4, preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS])
+        assertEquals(originalHistory, preferences[AppPreferenceKeys.KEY_TICKET_HISTORY])
+        assertEquals(3, preferences[AppPreferenceKeys.walletBalance("legacy_local")])
+        assertEquals("ownerless", Json.parseToJsonElement(requireNotNull(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])).jsonArray.single().jsonObject.getValue("clientEventId").jsonPrimitive.content)
+        assertEquals(0, tickets.mergeLocalTicketsWithAccount("B", 0))
+        assertEquals(3, tickets.flightTickets.first())
+    }
+
+    @Test
+    fun legacyWalletConcurrentSpendsAndResetAreAtomic() = runBlocking {
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        val results = kotlinx.coroutines.coroutineScope {
+            listOf(
+                async(Dispatchers.IO) { tickets.consumeTicketForLongFlight() },
+                async(Dispatchers.IO) { tickets.consumeTicketForLongFlight() }
+            ).map { it.await() }
+        }
+        assertEquals(1, results.count { it.success })
+        assertEquals(0, tickets.flightTickets.first())
+        assertFalse(tickets.canStartFlight().success)
+        tickets.resetTicketData()
+        val reset = store.data.first()
+        assertNull(reset[AppPreferenceKeys.KEY_FLIGHT_TICKETS])
+        assertNull(reset[AppPreferenceKeys.KEY_TICKET_HISTORY])
+        assertNull(reset[AppPreferenceKeys.KEY_LEGACY_WALLET_INITIALIZED])
         assertEquals(0, tickets.flightTickets.first())
     }
 
@@ -420,13 +472,14 @@ class AppRepositoryInstrumentedTest {
     }
 
     @Test
-    fun anonymousWalletKeyCannotCollideWithUidNamedAnonymous() = runBlocking {
+    fun legacyLocalWalletCannotCollideWithUidNamedLegacyLocal() = runBlocking {
         store.edit {
-            it[AppPreferenceKeys.walletBalance("anonymous")] = 2
-            it[AppPreferenceKeys.walletBalance("uid_anonymous")] = 8
+            it[AppPreferenceKeys.walletBalance("legacy_local")] = 2
+            it[AppPreferenceKeys.walletBalance("uid_legacy_local")] = 8
+            it[AppPreferenceKeys.KEY_LEGACY_WALLET_INITIALIZED] = true
         }
         assertEquals(2, tickets.flightTickets.first())
-        linkAccount("anonymous")
+        linkAccount("legacy_local")
         assertEquals(8, tickets.flightTickets.first())
     }
 

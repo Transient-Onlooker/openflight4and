@@ -216,7 +216,7 @@
     <string name="tickets_history_empty">아직 비행권 내역이 없습니다.</string>
     <string name="tickets_legacy_title">기존 비행권 데이터</string>
     <string name="tickets_legacy_unattributed">계정 귀속을 확인할 수 없는 기기 저장 데이터입니다. 계정을 바꿔도 이 데이터는 이 기기에 그대로 남습니다.</string>
-    <string name="tickets_legacy_not_spendable">사용할 수 없는 데이터입니다. 자동으로 이전하거나 삭제하지 않습니다.</string>
+    <string name="tickets_legacy_not_spendable">기존 잔액은 로그아웃 상태에서만 사용할 수 있습니다. 이 기기에만 남으며 계정에 더하거나 서버로 보내지 않습니다. 원래 저장된 잔액과 내역도 그대로 보존됩니다.</string>
     <string name="tickets_legacy_balance">저장된 기존 잔액: %1$d</string>
     <string name="tickets_legacy_history_corrupted">기존 비행권 내역의 저장 데이터가 손상되어 읽을 수 없습니다. 원본 데이터는 변경하지 않았습니다.</string>
     <string name="tickets_ad_dialog_title">광고 준비 중</string>

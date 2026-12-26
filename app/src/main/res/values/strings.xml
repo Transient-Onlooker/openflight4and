@@ -211,7 +211,7 @@
     <string name="tickets_history_empty">No ticket history yet.</string>
     <string name="tickets_legacy_title">Legacy ticket data</string>
     <string name="tickets_legacy_unattributed">This stored data has no account attribution. It remains on this device when you switch accounts.</string>
-    <string name="tickets_legacy_not_spendable">Not spendable. This data will not be transferred or deleted automatically.</string>
+    <string name="tickets_legacy_not_spendable">This legacy balance is usable only while signed out. It stays on this device, is never added to an account or sent to the server, and its original stored balance and history are kept unchanged.</string>
     <string name="tickets_legacy_balance">Stored legacy balance: %1$d</string>
     <string name="tickets_legacy_history_corrupted">Legacy ticket history could not be read because its stored data is corrupted. The original stored data has been left unchanged.</string>
     <string name="tickets_ad_dialog_title">Preparing ad</string>
