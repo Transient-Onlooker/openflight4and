@@ -241,6 +241,25 @@ class AppRepositoryInstrumentedTest {
     }
 
     @Test
+    fun lostEventResponseDoesNotDoubleCountPendingRewardOnLogin() = runBlocking {
+        linkAccount("A")
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+        authenticatedUid = "A"
+        postEvent = { _, _ -> throw IOException("Response lost") }
+
+        assertEquals(2, tickets.mergeLocalTicketsWithAccount("A", 2))
+        assertEquals(2, tickets.flightTickets.first())
+        assertTrue(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] != null)
+        assertTrue(reportedErrors.single() is IOException)
+
+        postEvent = { _, _ -> """{"ok":true,"ticketCount":2}""" }
+        tickets.syncPendingTicketEvents()
+        assertEquals(2, tickets.flightTickets.first())
+        assertNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+    }
+
+    @Test
     fun eventAddedWhileMergeIsInFlightRemainsInDisplayedBalance() = runBlocking {
         linkAccount("A")
         authenticatedUid = "A"

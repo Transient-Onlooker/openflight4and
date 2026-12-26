@@ -383,13 +383,6 @@ internal class TicketRepository(
         val pending = decodePendingEvents(snapshot[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
             .filter { it.ownerUid == ownerUid }
         if (pending.isNotEmpty()) {
-            preferencesStore.edit { preferences ->
-                if (preferences.linkedAccountUid() == ownerUid) {
-                    val current = decodePendingEvents(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
-                    val delta = current.filter { it.ownerUid == ownerUid }.sumOf { it.delta }
-                    preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = (serverTicketCount + delta).coerceAtLeast(0)
-                }
-            }
             syncPendingTicketEventsLocked()
             val afterSync = preferencesStore.data.first()
             return@withLock if (afterSync.linkedAccountUid() == ownerUid) {
