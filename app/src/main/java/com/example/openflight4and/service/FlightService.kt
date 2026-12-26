@@ -19,6 +19,7 @@ import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.focus.FocusLockUtils
 import com.example.openflight4and.model.Airport
 import com.example.openflight4and.data.FlightSoundSettings
+import com.example.openflight4and.data.dataStore
 import com.example.openflight4and.model.FlightTimeDisplayMode
 import com.example.openflight4and.model.FocusLockAllowedAppEntry
 import com.example.openflight4and.utils.FlightUtils
@@ -30,17 +31,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.core.edit
 import kotlin.math.ceil
-
-// DataStore Extension
-val android.content.Context.dataStore by preferencesDataStore(name = "settings")
 
 class FlightService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val terminalFinalizer = FlightTerminalFinalizer(serviceScope)
+    private val terminalWrites = FlightTerminalWrites<Triple<Intent?, Int, Int>>(serviceScope)
     private var timerJob: Job? = null
     private var flightClock: FlightClock? = null
     private var terminalDecision = FlightTerminalDecision()
@@ -152,6 +150,28 @@ class FlightService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val isFlightStart = intent?.action !in setOf(ACTION_STOP, ACTION_PAUSE, ACTION_RESUME)
+        if (terminalWrites.deferCommand(
+                command = Triple(intent, flags, startId),
+                isFlightStart = isFlightStart,
+                onDeferredStart = {
+                    timerJob?.cancel()
+                    terminalDecision = FlightTerminalDecision()
+                    _isRunning = false
+                    _isPaused = false
+                    publishRuntimeState()
+                },
+                handleCommand = { (pendingIntent, pendingFlags, pendingStartId) ->
+                    handleStartCommand(pendingIntent, pendingFlags, pendingStartId)
+                }
+            )
+        ) {
+            return if (isFlightStart) START_STICKY else START_NOT_STICKY
+        }
+        return handleStartCommand(intent, flags, startId)
+    }
+
+    private fun handleStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         debugLog("Service onStartCommand()")
 
         if (intent?.action == ACTION_STOP) {
@@ -174,7 +194,7 @@ class FlightService : Service() {
                 saveSession = repository::saveSession,
                 isCurrent = { terminalDecision === decision }
             ) {
-                repository.clearEmergencyUnlockActive()
+                terminalWrites.start { repository.clearEmergencyUnlockActive() }.await()
                 if (terminalDecision !== decision) return@launch
                 stopFocusLockMonitor()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -451,9 +471,10 @@ class FlightService : Service() {
                 saveSession = repository::saveSession,
                 isCurrent = { terminalDecision === decision }
             ) {
-                saveDestinationAsCurrentLocation(destinationIata)
-                if (terminalDecision !== decision) return@launch
-                repository.clearEmergencyUnlockActive()
+                terminalWrites.start {
+                    saveDestinationAsCurrentLocation(destinationIata)
+                    if (terminalDecision === decision) repository.clearEmergencyUnlockActive()
+                }.await()
                 if (terminalDecision !== decision) return@launch
                 _isRunning = false
                 _isPaused = false
