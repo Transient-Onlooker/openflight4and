@@ -33,5 +33,6 @@ class FlightServiceTest {
         } finally {
             context.stopService(Intent(context, FlightService::class.java))
         }
+        Unit
     }
 }
