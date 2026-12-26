@@ -171,61 +171,92 @@ internal class TicketRepository(
     }
 
     suspend fun redeemCode(code: String): RedeemCodeResult {
-        syncPendingTicketEvents()
         val normalized = code.trim().lowercase()
         if (normalized.isBlank()) {
             return RedeemCodeResult.Error(context.getString(R.string.repo_redeem_enter_code))
         }
 
-        val installationId = getOrCreateInstallationId()
-        val requestUid = preferencesStore.data.first().linkedAccountUid()
-        val requestOwner = requestUid?.let(::walletOwnerKey) ?: ANONYMOUS_WALLET
-        val requestToken = if (requestUid == null) null else getIdToken(requestUid)
-        if (requestUid != null && requestToken == null) {
-            return RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
-        }
-
-        val response = try {
-            redeemCodeRemote(normalized, installationId, requestToken)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            reportDataError("Failed to redeem code from remote API", e)
-            return RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
-        }
-
-        if (!response.ok || response.rewardAmount == null) {
-            return RedeemCodeResult.Error(mapRedeemError(response.error))
-        }
-
-        val rewardAmount = response.rewardAmount
-        val serverTicketCount = response.ticketCount
-        var applied = false
-        preferencesStore.edit { preferences ->
-            if (preferences.walletOwner() != requestOwner) return@edit
-            val balanceKey = AppPreferenceKeys.walletBalance(requestOwner)
-            val historyKey = AppPreferenceKeys.walletHistory(requestOwner)
-            val currentBalance = preferences[balanceKey] ?: 0
-            val updatedBalance = serverTicketCount ?: (currentBalance + rewardAmount)
-            preferences[balanceKey] = updatedBalance
-            preferences[historyKey] = appendHistoryEntry(
-                preferences[historyKey],
-                FlightTicketHistoryEntry(
-                    amount = rewardAmount,
-                    balanceAfter = updatedBalance,
-                    title = context.getString(R.string.repo_redeem_title),
-                    detail = context.getString(
-                        R.string.repo_redeem_detail_format,
-                        normalized.uppercase(),
-                        rewardAmount
-                    )
+        return syncLock.withLock {
+            syncPendingTicketEventsLocked()
+            val requestUid = preferencesStore.data.first().linkedAccountUid()
+            val requestOwner = requestUid?.let(::walletOwnerKey) ?: ANONYMOUS_WALLET
+            if (requestUid != null) {
+                val pending = decodePendingEvents(
+                    preferencesStore.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
                 )
-            )
-            applied = true
-        }
+                if (pending.any { it.ownerUid == requestUid }) {
+                    return@withLock RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+                }
+            }
+            val requestToken = if (requestUid == null) null else getIdToken(requestUid)
+            if (requestUid != null && requestToken == null) {
+                return@withLock RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+            }
 
-        return if (applied) RedeemCodeResult.Success(rewardAmount)
-        else RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+            val response = try {
+                redeemCodeRemote(normalized, getOrCreateInstallationId(), requestToken)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reportDataError("Failed to redeem code from remote API", e)
+                return@withLock RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+            }
+
+            if (!response.ok || response.rewardAmount == null) {
+                return@withLock RedeemCodeResult.Error(mapRedeemError(response.error))
+            }
+
+            val rewardAmount = response.rewardAmount
+            if (requestUid != null && response.ticketCount == null) {
+                return@withLock RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+            }
+            val codeKey = normalized.uppercase()
+            var applied = false
+            preferencesStore.edit { preferences ->
+                if (preferences.walletOwner() != requestOwner) return@edit
+                val balanceKey = AppPreferenceKeys.walletBalance(requestOwner)
+                val historyKey = AppPreferenceKeys.walletHistory(requestOwner)
+                val redeemedCodesKey = AppPreferenceKeys.walletRedeemedCodes(requestOwner)
+                val redeemedCodes = decodeRedeemedCodes(preferences[redeemedCodesKey])
+                val redeemDetail = context.getString(
+                    R.string.repo_redeem_detail_format,
+                    codeKey,
+                    rewardAmount
+                )
+                val alreadyRecorded = requestUid != null && codeKey in redeemedCodes
+                val pendingDelta = if (requestUid == null) 0 else decodePendingEvents(
+                    preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
+                ).filter { it.ownerUid == requestUid }.sumOf { it.delta }
+                val updatedBalance = response.ticketCount?.plus(pendingDelta)
+                    ?: ((preferences[balanceKey] ?: 0) + rewardAmount)
+                preferences[balanceKey] = updatedBalance
+                if (!alreadyRecorded) {
+                    preferences[historyKey] = appendHistoryEntry(
+                        preferences[historyKey],
+                        FlightTicketHistoryEntry(
+                            amount = rewardAmount,
+                            balanceAfter = updatedBalance,
+                            title = context.getString(R.string.repo_redeem_title),
+                            detail = redeemDetail
+                        )
+                    )
+                }
+                if (requestUid != null && codeKey !in redeemedCodes) {
+                    preferences[redeemedCodesKey] = json.encodeToString(redeemedCodes + codeKey)
+                }
+                applied = true
+            }
+
+            if (applied) RedeemCodeResult.Success(rewardAmount)
+            else RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+        }
+    }
+
+    private fun decodeRedeemedCodes(value: String?): List<String> = try {
+        if (value.isNullOrBlank()) emptyList() else json.decodeFromString(value)
+    } catch (e: Exception) {
+        reportDataError("Failed to decode redeemed ticket codes", e)
+        emptyList()
     }
 
     private fun appendHistoryEntry(existingJson: String?, entry: FlightTicketHistoryEntry): String {

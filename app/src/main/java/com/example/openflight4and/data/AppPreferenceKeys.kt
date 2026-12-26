@@ -12,6 +12,7 @@ val Context.dataStore by preferencesDataStore(name = "settings")
 object AppPreferenceKeys {
     fun walletBalance(owner: String) = intPreferencesKey("wallet_${owner}_flight_tickets")
     fun walletHistory(owner: String) = stringPreferencesKey("wallet_${owner}_ticket_history")
+    fun walletRedeemedCodes(owner: String) = stringPreferencesKey("wallet_${owner}_redeemed_codes")
     val KEY_UNIT_SYSTEM = stringPreferencesKey("unit_system")
     val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
     val KEY_MAP_STYLE = stringPreferencesKey("map_style")

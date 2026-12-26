@@ -52,7 +52,8 @@ class AppRepositoryInstrumentedTest {
     private var authenticatedUid: String? = null
     private var postEvent: suspend (String?, String) -> String = { _, _ -> error("Unexpected ticket event") }
     private var mergeTickets: suspend (String?) -> String = { error("Unexpected ticket merge") }
-    private var redeemResponse: () -> String = { """{"ok":true,"rewardAmount":10}""" }
+    private var redeemResponse: suspend () -> String = { """{"ok":true,"rewardAmount":10}""" }
+    private var redeemRequestCount = 0
     private var expectedRedeemToken: String? = null
     private val reportedErrors = mutableListOf<Throwable>()
 
@@ -78,6 +79,7 @@ class AppRepositoryInstrumentedTest {
                 val request = Json.parseToJsonElement(body).jsonObject
                 assertEquals("TEST_CODE", request.getValue("code").jsonPrimitive.content)
                 assertTrue(request.getValue("deviceId").jsonPrimitive.content.isNotBlank())
+                redeemRequestCount++
                 redeemResponse()
             }
         )
@@ -131,6 +133,100 @@ class AppRepositoryInstrumentedTest {
         assertEquals(0, tickets.flightTickets.first())
         assertTrue(tickets.ticketHistory.first().isEmpty())
         assertTrue(reportedErrors.isEmpty())
+    }
+
+    @Test
+    fun signedInRedeemWaitsForPendingSyncAndAddsEventsQueuedDuringRequest() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "A"
+        expectedRedeemToken = "token-A"
+        val redeemStarted = CompletableDeferred<Unit>()
+        val releaseRedeem = CompletableDeferred<Unit>()
+        redeemResponse = {
+            redeemStarted.complete(Unit)
+            releaseRedeem.await()
+            """{"ok":true,"rewardAmount":10,"ticketCount":10}"""
+        }
+        postEvent = { token, _ ->
+            assertEquals("token-A", token)
+            """{"ok":true,"ticketCount":11}"""
+        }
+
+        withTimeout(5_000) {
+            val redeem = async(testDispatcher) { tickets.redeemCode("test_code") }
+            redeemStarted.await()
+            val checkIn = async(testDispatcher) { tickets.claimDailyCheckIn() }
+            store.data.first { it[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]?.contains("\"ownerUid\":\"A\"") == true }
+            releaseRedeem.complete(Unit)
+            assertTrue(redeem.await() is RedeemCodeResult.Success)
+            assertTrue(checkIn.await() is DailyCheckInResult.Success)
+        }
+
+        assertEquals(11, tickets.flightTickets.first())
+        assertTrue(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS].isNullOrBlank())
+    }
+
+    @Test
+    fun signedInRedeemStopsWhenPendingEventOutcomeIsUnknown() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "A"
+        expectedRedeemToken = "token-A"
+        postEvent = { _, _ -> throw IOException("Event response lost") }
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+        assertTrue(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS].orEmpty().contains("ownerUid"))
+
+        assertTrue(tickets.redeemCode("test_code") is RedeemCodeResult.Error)
+        assertEquals(0, redeemRequestCount)
+        assertEquals(1, tickets.flightTickets.first())
+        assertTrue(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS].orEmpty().contains("ownerUid"))
+    }
+
+    @Test
+    fun signedInRedeemRetriesAnUncertainEventBeforeSendingCode() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "A"
+        expectedRedeemToken = "token-A"
+        var eventAttempts = 0
+        postEvent = { _, _ ->
+            eventAttempts++
+            if (eventAttempts == 1) throw IOException("Event response lost after server commit")
+            """{"ok":true,"ticketCount":11}"""
+        }
+        redeemResponse = { """{"ok":true,"rewardAmount":10,"ticketCount":21}""" }
+
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+        assertTrue(tickets.redeemCode("test_code") is RedeemCodeResult.Success)
+
+        assertEquals(2, eventAttempts)
+        assertEquals(1, redeemRequestCount)
+        assertEquals(21, tickets.flightTickets.first())
+        assertTrue(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS].isNullOrBlank())
+    }
+
+    @Test
+    fun signedInRedeemRetryDoesNotDuplicateCodeHistoryOrAcceptMissingBalance() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "A"
+        expectedRedeemToken = "token-A"
+        redeemResponse = { """{"ok":true,"rewardAmount":10,"ticketCount":10}""" }
+
+        assertTrue(tickets.redeemCode("test_code") is RedeemCodeResult.Success)
+        assertTrue(tickets.redeemCode("TEST_CODE") is RedeemCodeResult.Success)
+        assertEquals(10, tickets.flightTickets.first())
+        assertEquals(1, tickets.ticketHistory.first().count { it.title == context.getString(R.string.repo_redeem_title) })
+
+        redeemResponse = { """{"ok":true,"rewardAmount":10}""" }
+        assertTrue(tickets.redeemCode("test_code") is RedeemCodeResult.Error)
+        assertEquals(10, tickets.flightTickets.first())
+        assertEquals(1, tickets.ticketHistory.first().count { it.title == context.getString(R.string.repo_redeem_title) })
+    }
+
+    @Test
+    fun anonymousRedeemKeepsHistoryForEachReward() = runBlocking {
+        assertTrue(tickets.redeemCode("test_code") is RedeemCodeResult.Success)
+        assertTrue(tickets.redeemCode("test_code") is RedeemCodeResult.Success)
+        assertEquals(20, tickets.flightTickets.first())
+        assertEquals(2, tickets.ticketHistory.first().count { it.title == context.getString(R.string.repo_redeem_title) })
     }
 
     @Test
