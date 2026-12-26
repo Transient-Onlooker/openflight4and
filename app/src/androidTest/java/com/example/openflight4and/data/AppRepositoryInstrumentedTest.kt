@@ -53,6 +53,7 @@ class AppRepositoryInstrumentedTest {
     private var postEvent: suspend (String?, String) -> String = { _, _ -> error("Unexpected ticket event") }
     private var mergeTickets: suspend (String?) -> String = { error("Unexpected ticket merge") }
     private var redeemResponse: () -> String = { """{"ok":true,"rewardAmount":10}""" }
+    private var expectedRedeemToken: String? = null
     private val reportedErrors = mutableListOf<Throwable>()
 
     @Before
@@ -70,7 +71,7 @@ class AppRepositoryInstrumentedTest {
                 if (path == "/tickets/events") return@TicketApi postEvent(token, body)
                 if (path == "/tickets/merge") return@TicketApi mergeTickets(token)
                 assertEquals("/redeem", path)
-                assertNull(token)
+                assertEquals(expectedRedeemToken, token)
                 val request = Json.parseToJsonElement(body).jsonObject
                 assertEquals("TEST_CODE", request.getValue("code").jsonPrimitive.content)
                 assertTrue(request.getValue("deviceId").jsonPrimitive.content.isNotBlank())
@@ -193,10 +194,14 @@ class AppRepositoryInstrumentedTest {
             assertEquals(1, reward.await().grantedAmount)
         }
 
-        assertEquals(2, tickets.flightTickets.first())
+        assertEquals(1, tickets.flightTickets.first())
         val pending = requireNotNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
         assertTrue(pending.contains("\"ownerUid\":\"B\""))
         assertFalse(pending.contains("\"ownerUid\":\"A\""))
+        linkAccount("A")
+        assertEquals(99, tickets.flightTickets.first())
+        linkAccount("B")
+        assertEquals(1, tickets.flightTickets.first())
     }
 
     @Test
@@ -222,6 +227,103 @@ class AppRepositoryInstrumentedTest {
     }
 
     @Test
+    fun walletBalanceReturnsToSameUidAfterSignOutAndAnotherAccount() = runBlocking {
+        linkAccount("A")
+        store.edit { it[AppPreferenceKeys.walletBalance("uid_A")] = 7 }
+        assertEquals(7, tickets.flightTickets.first())
+        signOutFromStore()
+        assertEquals(0, tickets.flightTickets.first())
+        linkAccount("B")
+        assertEquals(0, tickets.flightTickets.first())
+        store.edit { it[AppPreferenceKeys.walletBalance("uid_B")] = 3 }
+        assertEquals(3, tickets.flightTickets.first())
+        linkAccount("A")
+        assertEquals(7, tickets.flightTickets.first())
+    }
+
+    @Test
+    fun legacySharedBalanceRemainsUnattributedAndPreserved() = runBlocking {
+        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 9 }
+        linkAccount("A")
+        assertEquals(0, tickets.flightTickets.first())
+        signOutFromStore()
+        assertEquals(0, tickets.flightTickets.first())
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+        val preferences = store.data.first()
+        assertEquals(1, preferences[AppPreferenceKeys.walletBalance("anonymous")])
+        assertEquals(9, preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS])
+        linkAccount("B")
+        assertEquals(0, tickets.flightTickets.first())
+    }
+
+    @Test
+    fun dailyAndAdRewardLimitsRemainDeviceSharedAcrossAccountSwitch() = runBlocking {
+        linkAccount("A")
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
+        assertEquals(1, tickets.rewardTicketsFromAd().grantedAmount)
+        linkAccount("B")
+        assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Error)
+        val secondAd = tickets.rewardTicketsFromAd()
+        assertEquals(1, secondAd.grantedAmount)
+        assertEquals(1, tickets.flightTickets.first())
+        linkAccount("A")
+        assertEquals(2, tickets.flightTickets.first())
+    }
+
+    @Test
+    fun redeemResponseAfterAccountSwitchDoesNotChangeOtherWallet() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "A"
+        expectedRedeemToken = "token-A"
+        val responseStarted = CompletableDeferred<Unit>()
+        val releaseResponse = CompletableDeferred<Unit>()
+        redeemResponse = {
+            runBlocking {
+                responseStarted.complete(Unit)
+                releaseResponse.await()
+            }
+            """{"ok":true,"rewardAmount":5,"ticketCount":88}"""
+        }
+        withTimeout(5_000) {
+            val redeem = async(testDispatcher) { tickets.redeemCode("test_code") }
+            responseStarted.await()
+            linkAccount("B")
+            releaseResponse.complete(Unit)
+            assertTrue(redeem.await() is RedeemCodeResult.Error)
+        }
+        assertEquals(0, tickets.flightTickets.first())
+        linkAccount("A")
+        assertEquals(0, tickets.flightTickets.first())
+        assertTrue(tickets.ticketHistory.first().isEmpty())
+    }
+
+    @Test
+    fun anonymousRedeemDoesNotRequestFirebaseTokenEvenWhenSessionExists() = runBlocking {
+        authenticatedUid = "stale-session-user"
+        expectedRedeemToken = null
+        assertTrue(tickets.redeemCode("test_code") is RedeemCodeResult.Success)
+        assertEquals(10, tickets.flightTickets.first())
+    }
+
+    @Test
+    fun anonymousWalletKeyCannotCollideWithUidNamedAnonymous() = runBlocking {
+        store.edit {
+            it[AppPreferenceKeys.walletBalance("anonymous")] = 2
+            it[AppPreferenceKeys.walletBalance("uid_anonymous")] = 8
+        }
+        assertEquals(2, tickets.flightTickets.first())
+        linkAccount("anonymous")
+        assertEquals(8, tickets.flightTickets.first())
+    }
+
+    private suspend fun signOutFromStore() {
+        store.edit {
+            it.remove(AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID)
+            it.remove(AppPreferenceKeys.KEY_ACCOUNT_USER_CODE)
+        }
+    }
+
+    @Test
     fun loginMergeMatchesAccountAndIgnoresResponseAfterAccountSwitch() = runBlocking {
         linkAccount("A")
         authenticatedUid = "B"
@@ -242,7 +344,7 @@ class AppRepositoryInstrumentedTest {
     @Test
     fun pendingOfflineRewardIsNotIncludedInMergeAndThenAppliedAgain() = runBlocking {
         linkAccount("A")
-        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        store.edit { it[AppPreferenceKeys.walletBalance("uid_A")] = 1 }
         assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
         assertEquals(2, tickets.flightTickets.first())
         authenticatedUid = "A"
@@ -262,7 +364,7 @@ class AppRepositoryInstrumentedTest {
     @Test
     fun lostEventResponseDoesNotDoubleCountPendingRewardOnLogin() = runBlocking {
         linkAccount("A")
-        store.edit { it[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 1 }
+        store.edit { it[AppPreferenceKeys.walletBalance("uid_A")] = 1 }
         assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
         authenticatedUid = "A"
         postEvent = { _, _ -> throw IOException("Response lost") }
