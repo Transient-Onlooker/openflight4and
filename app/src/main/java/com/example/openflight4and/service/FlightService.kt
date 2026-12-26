@@ -17,7 +17,7 @@ import com.example.openflight4and.data.AppRepository
 import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.focus.FocusLockUtils
 import com.example.openflight4and.model.Airport
-import com.example.openflight4and.model.FlightBackgroundSound
+import com.example.openflight4and.data.FlightSoundSettings
 import com.example.openflight4and.model.FlightTimeDisplayMode
 import com.example.openflight4and.model.FocusLockAllowedAppEntry
 import com.example.openflight4and.utils.FlightUtils
@@ -61,9 +61,7 @@ class FlightService : Service() {
     private var currentDistanceKm: Int = 0
     private var flightStartedAtMillis: Long = 0L
     private var currentNotificationUpdateSeconds: Int = 10
-    private var backgroundSoundEnabled = true
-    private var selectedBackgroundSound = FlightBackgroundSound.AIRPLANE_WHITE_NOISE
-    private var customBackgroundSoundUri: String? = null
+    private var soundSettings: FlightSoundSettings? = null
     private var flightTimeDisplayMode = FlightTimeDisplayMode.REMAINING
 
     companion object {
@@ -145,8 +143,6 @@ class FlightService : Service() {
         repository = AppRepository(applicationContext)
         focusLockOverlayController = FocusLockOverlayController(applicationContext)
         backgroundNoisePlayer = FlightBackgroundNoisePlayer(applicationContext)
-        backgroundNoisePlayer.setSelectedSound(selectedBackgroundSound)
-        backgroundNoisePlayer.setCustomSoundUri(customBackgroundSoundUri)
         createNotificationChannel()
         observeFocusLockSettings()
     }
@@ -305,22 +301,8 @@ class FlightService : Service() {
                 }
             }
             launch {
-                repository.flightBackgroundSoundEnabled.collect { enabled ->
-                    backgroundSoundEnabled = enabled
-                    syncBackgroundNoisePlayback()
-                }
-            }
-            launch {
-                repository.flightBackgroundSound.collect { sound ->
-                    selectedBackgroundSound = sound
-                    backgroundNoisePlayer.setSelectedSound(sound)
-                    syncBackgroundNoisePlayback()
-                }
-            }
-            launch {
-                repository.flightBackgroundSoundCustomUri.collect { uri ->
-                    customBackgroundSoundUri = uri
-                    backgroundNoisePlayer.setCustomSoundUri(uri)
+                repository.flightSoundSettings.collect { settings ->
+                    soundSettings = settings
                     syncBackgroundNoisePlayback()
                 }
             }
@@ -334,9 +316,9 @@ class FlightService : Service() {
     }
 
     private fun syncBackgroundNoisePlayback() {
-        if (_isRunning && !_isPaused && _totalSeconds > 0L && backgroundSoundEnabled) {
-            backgroundNoisePlayer.setSelectedSound(selectedBackgroundSound)
-            backgroundNoisePlayer.setCustomSoundUri(customBackgroundSoundUri)
+        val settings = soundSettings ?: return
+        backgroundNoisePlayer.setSource(settings.sound, settings.customUri)
+        if (_isRunning && !_isPaused && _totalSeconds > 0L && settings.enabled) {
             backgroundNoisePlayer.resume()
         } else {
             backgroundNoisePlayer.pause()

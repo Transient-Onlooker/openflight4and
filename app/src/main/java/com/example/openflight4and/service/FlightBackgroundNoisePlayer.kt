@@ -44,24 +44,11 @@ class FlightBackgroundNoisePlayer(
         }
     }
 
-    fun setSelectedSound(sound: String) {
-        if (selectedSound == sound) {
-            return
-        }
+    fun setSource(sound: String, uri: String?) {
+        if (selectedSound == sound && customSoundUri == uri) return
+        stop()
         selectedSound = sound
-        if (isActive && !isPaused) {
-            startFreshTrack()
-        }
-    }
-
-    fun setCustomSoundUri(uri: String?) {
-        if (customSoundUri == uri) {
-            return
-        }
         customSoundUri = uri
-        if (isActive && !isPaused) {
-            startFreshTrack()
-        }
     }
 
     fun start() {
