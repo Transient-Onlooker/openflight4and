@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.openflight4and.BuildConfig
@@ -40,6 +41,7 @@ class FlightService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var timerJob: Job? = null
+    private var flightClock: FlightClock? = null
     private lateinit var repository: AppRepository
     private lateinit var focusLockOverlayController: FocusLockOverlayController
     private lateinit var backgroundNoisePlayer: FlightBackgroundNoisePlayer
@@ -153,6 +155,8 @@ class FlightService : Service() {
         if (intent?.action == ACTION_STOP) {
             debugLog("Service stop requested")
             timerJob?.cancel()
+            flightClock?.let { _secondsElapsed = it.elapsedSeconds() }
+            flightClock = null
             backgroundNoisePlayer.stop()
             _isRunning = false
             _isPaused = false
@@ -170,6 +174,7 @@ class FlightService : Service() {
         if (intent?.action == ACTION_PAUSE) {
             debugLog("Service pause requested")
             _isPaused = true
+            flightClock?.let { _secondsElapsed = it.setPaused(true) }
             syncBackgroundNoisePlayback()
             publishRuntimeState()
             refreshOngoingNotification(force = true)
@@ -179,6 +184,7 @@ class FlightService : Service() {
         if (intent?.action == ACTION_RESUME) {
             debugLog("Service resume requested")
             _isPaused = false
+            flightClock?.let { _secondsElapsed = it.setPaused(false) }
             syncBackgroundNoisePlayback()
             publishRuntimeState()
             refreshOngoingNotification(force = true)
@@ -186,7 +192,7 @@ class FlightService : Service() {
         }
 
         val durationMinutes = intent?.getIntExtra("duration_minutes", 0) ?: 0
-        val totalSeconds = (durationMinutes * 60).toLong()
+        val totalSeconds = durationMinutes.coerceAtLeast(0) * 60L
         val originIata = intent?.getStringExtra("origin_iata") ?: "N/A"
         val destinationIata = intent?.getStringExtra("destination_iata") ?: "N/A"
         val originName = intent?.getStringExtra("origin_name") ?: ""
@@ -238,14 +244,8 @@ class FlightService : Service() {
         )
         syncBackgroundNoisePlayback()
 
-        startTimer(
-            totalSeconds,
-            originIata,
-            destinationIata,
-            originName,
-            destinationName,
-            timeScale
-        )
+        flightClock = FlightClock(totalSeconds, timeScale, SystemClock::elapsedRealtime)
+        startTimer()
         return START_STICKY
     }
 
@@ -388,115 +388,43 @@ class FlightService : Service() {
         focusLockOverlayController.hide()
     }
 
-    private fun startTimer(
-        totalSeconds: Long,
-        originIata: String,
-        destinationIata: String,
-        originName: String,
-        destinationName: String,
-        timeScale: Float = 1f
-    ) {
-        debugLog("Timer started: $totalSeconds seconds, TimeScale: $timeScale")
-
+    private fun startTimer() {
+        val clock = flightClock ?: return
         timerJob?.cancel()
-        timerJob = serviceScope.launch(Dispatchers.Default) {
-            var lastNotificationTime = System.currentTimeMillis()
-            _secondsElapsed = _secondsElapsed.coerceIn(0L, totalSeconds)
-
-            while (_secondsElapsed < totalSeconds) {
-                while (_isPaused) {
-                    delay(200)
-                }
-
-                _pendingJumpSeconds?.let { jumpTarget ->
-                    _secondsElapsed = jumpTarget.coerceIn(0L, totalSeconds)
-                    _pendingJumpSeconds = null
+        timerJob = serviceScope.launch {
+            var lastNotificationTime = SystemClock.elapsedRealtime()
+            while (true) {
+                val jumpTarget = _pendingJumpSeconds
+                _pendingJumpSeconds = null
+                val elapsed = if (jumpTarget == null) clock.elapsedSeconds() else clock.seekTo(jumpTarget)
+                if (_secondsElapsed != elapsed) {
+                    _secondsElapsed = elapsed
                     publishRuntimeState()
                 }
+                if (_secondsElapsed >= _totalSeconds) break
 
-                val safeTimeScale = timeScale.coerceIn(0.001f, 1000f)
-                val delayMs = (1000f / safeTimeScale).toLong()
-                delay(delayMs.coerceAtLeast(100)) // 理쒖냼 100ms (?덈Т 鍮좊Ⅸ ?낅뜲?댄듃 諛⑹?)
-
-                if (_isPaused) {
-                    continue
-                }
-
-                _pendingJumpSeconds?.let { jumpTarget ->
-                    _secondsElapsed = jumpTarget.coerceIn(0L, totalSeconds)
-                    _pendingJumpSeconds = null
-                    publishRuntimeState()
-                }
-
-                _secondsElapsed = (_secondsElapsed + 1).coerceAtMost(totalSeconds)
-
-                // ?쒕퉬???곹깭 ?낅뜲?댄듃 (UI ?곕룞??
-                publishRuntimeState()
-
-                // ?뚮┝李?媛깆떊 (?ㅼ젣 ?쒓컙 湲곗? 30 珥덈쭏?ㅻ쭔 ?낅뜲?댄듃 - ?깅뒫 理쒖쟻??
-                val currentTime = System.currentTimeMillis()
-                val remaining = totalSeconds - _secondsElapsed
-
-                // ?⑥? ?쒓컙??0 ?대㈃ 利됱떆 ?꾨즺 泥섎━
-                if (remaining <= 0) {
-                    debugLog("Flight completed! Remaining: 0")
-                    val completedText = "$originIata -> $destinationIata | ${getString(R.string.flight_notification_completed)}"
-                    updateNotification(createNotification(completedText, originIata, destinationIata, true))
-
-                    persistFlightSession(isCompleted = true)
-                    saveDestinationAsCurrentLocation(destinationIata)
-                    repository.clearEmergencyUnlockActive()
-                    _isRunning = false
-                    _isPaused = false
-                    _secondsElapsed = totalSeconds
-                    publishRuntimeState()
-                    backgroundNoisePlayer.stop()
-                    stopFocusLockMonitor()
-
-                    // ?뚮┝ ?쒓굅 (?꾨즺 ??5 珥????먮룞 ??젣)
-                    withContext(Dispatchers.IO) {
-                        delay(5000)
-                        val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-                        notificationManager.cancel(NOTIFICATION_ID)
-                    }
-
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    return@launch
-                }
-
-                if (
-                    !_isInFlightScreenVisible &&
-                    currentTime - lastNotificationTime >= currentNotificationUpdateSeconds * 1000L
+                val now = SystemClock.elapsedRealtime()
+                if (!_isPaused && !_isInFlightScreenVisible &&
+                    now - lastNotificationTime >= currentNotificationUpdateSeconds * 1000L
                 ) {
                     refreshOngoingNotification(force = true)
-                    debugLog("Notification updated while app is backgrounded")
-                    lastNotificationTime = currentTime
+                    lastNotificationTime = now
                 }
+                delay(if (_isPaused) 200L else clock.sampleIntervalMillis)
             }
 
-            // 猷⑦봽 ?꾨즺 ??泥섎━ (?덉쟾?μ튂)
-            debugLog("Flight completed! (loop finished)")
-            val completedText = "$originIata -> $destinationIata | ${getString(R.string.flight_notification_completed)}"
-            updateNotification(createNotification(completedText, originIata, destinationIata, true))
-
+            val completedText = "$currentOriginIata -> $currentDestinationIata | ${getString(R.string.flight_notification_completed)}"
+            updateNotification(createNotification(completedText, currentOriginIata, currentDestinationIata, true))
             persistFlightSession(isCompleted = true)
-            saveDestinationAsCurrentLocation(destinationIata)
+            saveDestinationAsCurrentLocation(currentDestinationIata)
             repository.clearEmergencyUnlockActive()
             _isRunning = false
             _isPaused = false
-            _secondsElapsed = totalSeconds
             publishRuntimeState()
             backgroundNoisePlayer.stop()
             stopFocusLockMonitor()
 
-            // ?뚮┝ ?쒓굅 (?꾨즺 ??5 珥????먮룞 ??젣)
-            withContext(Dispatchers.IO) {
-                delay(5000)
-                val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-                notificationManager.cancel(NOTIFICATION_ID)
-            }
-
+            delay(5000)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -694,6 +622,7 @@ class FlightService : Service() {
         stopFocusLockMonitor()
         focusLockSettingsJob?.cancel()
         timerJob?.cancel()
+        flightClock = null
         backgroundNoisePlayer.stop()
         serviceScope.cancel()
         focusLockOverlayController.destroy()
