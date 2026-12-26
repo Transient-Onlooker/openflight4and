@@ -172,14 +172,29 @@ async function handleRedeem(request, env) {
 
   if (!authUid) return jsonResponse({ ok: true, rewardAmount });
   await ensureUser(env, authUid);
-  const current = await ensureTicketRow(env, authUid);
-  const ticketCount = current.ticket_count + rewardAmount;
+  await ensureTicketRow(env, authUid);
   const clientEventId = `redeem:${authUid}:${code}`;
-  await env.DB.batch([
-    env.DB.prepare("UPDATE user_tickets SET ticket_count = ?, updated_at = CURRENT_TIMESTAMP WHERE firebase_uid = ?").bind(ticketCount, authUid),
-    env.DB.prepare("INSERT OR IGNORE INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, detail) VALUES (?, 'C', ?, ?, ?, ?)")
-      .bind(authUid, rewardAmount, ticketCount, clientEventId, `Redeem ${code}`)
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE user_tickets SET ticket_count = ticket_count + ?, updated_at = CURRENT_TIMESTAMP " +
+      "WHERE firebase_uid = ? AND NOT EXISTS (SELECT 1 FROM ticket_events WHERE client_event_id = ?)"
+    ).bind(rewardAmount, authUid, clientEventId),
+    env.DB.prepare(
+      "INSERT INTO ticket_events (firebase_uid, event_code, delta, balance_after, client_event_id, detail) " +
+      "SELECT ?, 'C', ?, ticket_count, ?, ? FROM user_tickets WHERE firebase_uid = ? " +
+      "AND NOT EXISTS (SELECT 1 FROM ticket_events WHERE client_event_id = ?)"
+    ).bind(authUid, rewardAmount, clientEventId, `Redeem ${code}`, authUid, clientEventId)
   ]);
+  if ((results[1].meta?.changes ?? results[1].changes ?? 0) === 0) {
+    const existing = await env.DB.prepare(
+      "SELECT firebase_uid, event_code, delta FROM ticket_events WHERE client_event_id = ?"
+    ).bind(clientEventId).first();
+    if (!existing || existing.firebase_uid !== authUid || existing.event_code !== "C" || existing.delta !== rewardAmount) {
+      return jsonResponse({ ok: false, error: "Client event ID already used" }, 409);
+    }
+  }
+  const current = await env.DB.prepare("SELECT ticket_count FROM user_tickets WHERE firebase_uid = ?").bind(authUid).first();
+  const ticketCount = current.ticket_count;
   return jsonResponse({ ok: true, rewardAmount, ticketCount });
 }
 
