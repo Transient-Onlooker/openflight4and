@@ -163,6 +163,8 @@ internal class TicketRepository(
 
         val response = try {
             redeemCodeRemote(normalized, installationId)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             reportDataError("Failed to redeem code from remote API", e)
             return RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))

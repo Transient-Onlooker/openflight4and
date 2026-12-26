@@ -13,6 +13,7 @@ import com.example.openflight4and.model.FlightSession
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -108,6 +109,21 @@ class AppRepositoryInstrumentedTest {
         assertEquals(0, tickets.flightTickets.first())
         assertTrue(tickets.ticketHistory.first().isEmpty())
         assertTrue(reportedErrors.single() is IOException)
+    }
+
+    @Test
+    fun redeemCancellationPropagatesWithoutMutatingTickets() = runBlocking {
+        redeemResponse = { throw CancellationException("Cancelled") }
+        var cancelled = false
+        try {
+            tickets.redeemCode("test_code")
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertEquals(0, tickets.flightTickets.first())
+        assertTrue(tickets.ticketHistory.first().isEmpty())
+        assertTrue(reportedErrors.isEmpty())
     }
 
     @Test
