@@ -42,7 +42,7 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
     private val airportRepository = AirportRepository(context, ::reportDataError)
     private val settingsRepository = SettingsRepository(context, ::reportDataError)
     private val accountRepository = AccountRepository(context, ::reportDataError)
-    private val ticketRepository = TicketRepository(context, accountRepository, ::reportDataError)
+    private val ticketRepository = TicketRepository(context, { accountRepository.getIdTokenOrNull() }, ::reportDataError)
     private val flightSessionRepository = FlightSessionRepository(context)
     private val versionRepository = VersionRepository(::reportDataError)
 

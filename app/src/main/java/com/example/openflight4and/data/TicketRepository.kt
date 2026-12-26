@@ -1,37 +1,36 @@
 package com.example.openflight4and.data
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import com.example.openflight4and.BuildConfig
 import com.example.openflight4and.R
 import com.example.openflight4and.model.FlightTicketHistoryEntry
 import java.time.LocalDate
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.UUID
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-class TicketRepository(
+internal class TicketRepository(
     private val context: Context,
-    private val accountRepository: AccountRepository,
-    private val reportDataError: (String, Throwable) -> Unit
+    private val getIdToken: suspend () -> String?,
+    private val reportDataError: (String, Throwable) -> Unit,
+    private val preferencesStore: DataStore<Preferences> = context.dataStore,
+    private val api: TicketApi = HttpTicketApi
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    val flightTickets: Flow<Int> = context.dataStore.data.map { preferences ->
+    val flightTickets: Flow<Int> = preferencesStore.data.map { preferences ->
         preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
     }
-    val hasCheckedInToday: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val hasCheckedInToday: Flow<Boolean> = preferencesStore.data.map { preferences ->
         preferences[AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE] == LocalDate.now().toString()
     }
-    val ticketHistory: Flow<List<FlightTicketHistoryEntry>> = context.dataStore.data.map { preferences ->
+    val ticketHistory: Flow<List<FlightTicketHistoryEntry>> = preferencesStore.data.map { preferences ->
         decodeTicketHistory(preferences[AppPreferenceKeys.KEY_TICKET_HISTORY]).sortedByDescending { it.timestamp }
     }
 
@@ -40,7 +39,7 @@ class TicketRepository(
         var result: DailyCheckInResult = DailyCheckInResult.Error(context.getString(R.string.repo_daily_check_in_already_done))
         val today = LocalDate.now().toString()
 
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             if (preferences[AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE] == today) {
                 result = DailyCheckInResult.Error(context.getString(R.string.repo_daily_check_in_already_done))
                 return@edit
@@ -90,7 +89,7 @@ class TicketRepository(
         syncPendingTicketEventsIfSignedIn()
         var result = TicketSpendResult(success = false, spent = 0, message = context.getString(R.string.repo_ticket_insufficient))
 
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             val currentBalance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
             if (currentBalance <= 0) {
                 result = TicketSpendResult(
@@ -136,7 +135,7 @@ class TicketRepository(
 
     suspend fun getAdRewardTierWarningMessage(): String? {
         val today = LocalDate.now().toString()
-        val preferences = context.dataStore.data.first()
+        val preferences = preferencesStore.data.first()
         val watchedToday = if (preferences[AppPreferenceKeys.KEY_AD_REWARD_DATE] == today) {
             preferences[AppPreferenceKeys.KEY_AD_WATCH_COUNT_TODAY] ?: 0
         } else {
@@ -172,7 +171,7 @@ class TicketRepository(
 
         val rewardAmount = response.rewardAmount
         val serverTicketCount = response.ticketCount
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             val currentBalance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
             val updatedBalance = serverTicketCount ?: (currentBalance + rewardAmount)
             preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = updatedBalance
@@ -224,7 +223,7 @@ class TicketRepository(
             currentTierAdsRequired = 1
         )
 
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             val isSameDay = preferences[AppPreferenceKeys.KEY_AD_REWARD_DATE] == today
             val watchedToday = if (isSameDay) {
                 preferences[AppPreferenceKeys.KEY_AD_WATCH_COUNT_TODAY] ?: 0
@@ -294,42 +293,10 @@ class TicketRepository(
         }
     }
 
-    private suspend fun redeemCodeRemote(code: String, installationId: String): RedeemApiResponse = withContext(Dispatchers.IO) {
-        val idToken = accountRepository.getIdTokenOrNull()
-        val connection = (URL("${BuildConfig.REDEEM_API_BASE_URL}/redeem").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Accept", "application/json")
-            if (!idToken.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer $idToken")
-            }
-        }
-
-        try {
-            val payload = json.encodeToString(
-                RedeemApiRequest(
-                    code = code.uppercase(),
-                    deviceId = installationId
-                )
-            )
-            connection.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                writer.write(payload)
-            }
-
-            val stream = if (connection.responseCode in 200..299) {
-                connection.inputStream
-            } else {
-                connection.errorStream ?: connection.inputStream
-            }
-            val body = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            json.decodeFromString<RedeemApiResponse>(body)
-        } finally {
-            connection.disconnect()
-        }
-    }
+    private suspend fun redeemCodeRemote(code: String, installationId: String): RedeemApiResponse =
+        json.decodeFromString(
+            api.post("/redeem", getIdToken(), json.encodeToString(RedeemApiRequest(code.uppercase(), installationId)))
+        )
 
     private fun mapRedeemError(error: String?): String {
         return when (error) {
@@ -345,7 +312,7 @@ class TicketRepository(
 
     private suspend fun getOrCreateInstallationId(): String {
         var installationId = ""
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             installationId = preferences[AppPreferenceKeys.KEY_INSTALLATION_ID]
                 ?.takeIf { it.isNotBlank() }
                 ?: UUID.randomUUID().toString().also {
@@ -356,7 +323,7 @@ class TicketRepository(
     }
 
     suspend fun resetTicketData() {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences.remove(AppPreferenceKeys.KEY_FLIGHT_TICKETS)
             preferences.remove(AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE)
             preferences.remove(AppPreferenceKeys.KEY_AD_REWARD_DATE)
@@ -370,8 +337,8 @@ class TicketRepository(
     }
 
     suspend fun syncPendingTicketEvents() {
-        val idToken = accountRepository.getIdTokenOrNull() ?: return
-        val pendingEvents = context.dataStore.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
+        val idToken = getIdToken() ?: return
+        val pendingEvents = preferencesStore.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
             ?.let(::decodePendingEvents)
             .orEmpty()
         if (pendingEvents.isEmpty()) return
@@ -393,7 +360,7 @@ class TicketRepository(
             }
         }
 
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             if (latestTicketCount != null) {
                 preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = latestTicketCount!!
             }
@@ -408,7 +375,7 @@ class TicketRepository(
     suspend fun mergeLocalTicketsWithAccount(serverTicketCount: Int): Int {
         val localTicketCount = flightTickets.first()
         val mergedTicketCount = maxOf(serverTicketCount, localTicketCount)
-        val idToken = accountRepository.getIdTokenOrNull()
+        val idToken = getIdToken()
         val confirmedTicketCount = if (idToken == null) {
             mergedTicketCount
         } else {
@@ -419,7 +386,7 @@ class TicketRepository(
                 mergedTicketCount
             }
         }
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = confirmedTicketCount
         }
         syncPendingTicketEvents()
@@ -433,7 +400,7 @@ class TicketRepository(
         detail: String
     ) {
         syncPendingTicketEventsIfSignedIn()
-        val idToken = accountRepository.getIdTokenOrNull()
+        val idToken = getIdToken()
         val event = PendingTicketEvent(
             clientEventId = UUID.randomUUID().toString(),
             eventCode = eventCode,
@@ -451,7 +418,7 @@ class TicketRepository(
         try {
             val response = postTicketEvent(idToken, event)
             if (response.ok && response.ticketCount != null) {
-                context.dataStore.edit { preferences ->
+                preferencesStore.edit { preferences ->
                     preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = response.ticketCount
                 }
                 syncPendingTicketEvents()
@@ -469,13 +436,13 @@ class TicketRepository(
     }
 
     private suspend fun hasLinkedAccount(): Boolean {
-        val preferences = context.dataStore.data.first()
+        val preferences = preferencesStore.data.first()
         return !preferences[AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID].isNullOrBlank() &&
             !preferences[AppPreferenceKeys.KEY_ACCOUNT_USER_CODE].isNullOrBlank()
     }
 
     private suspend fun queuePendingTicketEvent(event: PendingTicketEvent) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             val current = decodePendingEvents(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]).toMutableList()
             current += event
             preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = json.encodeToString(current.takeLast(200))
@@ -492,56 +459,12 @@ class TicketRepository(
     }
 
     private suspend fun postTicketEvent(idToken: String, event: PendingTicketEvent): TicketEventApiResponse =
-        withContext(Dispatchers.IO) {
-            val connection = (URL("${BuildConfig.REDEEM_API_BASE_URL}/tickets/events").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Authorization", "Bearer $idToken")
-            }
-            try {
-                connection.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                    writer.write(json.encodeToString(event))
-                }
-                val stream = if (connection.responseCode in 200..299) {
-                    connection.inputStream
-                } else {
-                    connection.errorStream ?: connection.inputStream
-                }
-                json.decodeFromString(stream.bufferedReader(Charsets.UTF_8).use { it.readText() })
-            } finally {
-                connection.disconnect()
-            }
-        }
+        json.decodeFromString(api.post("/tickets/events", idToken, json.encodeToString(event)))
 
     private suspend fun mergeTicketsRemote(idToken: String, localTicketCount: Int): TicketEventApiResponse =
-        withContext(Dispatchers.IO) {
-            val connection = (URL("${BuildConfig.REDEEM_API_BASE_URL}/tickets/merge").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Authorization", "Bearer $idToken")
-            }
-            try {
-                connection.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                    writer.write(json.encodeToString(TicketMergeRequest(localTicketCount = localTicketCount, strategy = "max")))
-                }
-                val stream = if (connection.responseCode in 200..299) {
-                    connection.inputStream
-                } else {
-                    connection.errorStream ?: connection.inputStream
-                }
-                json.decodeFromString(stream.bufferedReader(Charsets.UTF_8).use { it.readText() })
-            } finally {
-                connection.disconnect()
-            }
-        }
+        json.decodeFromString(
+            api.post("/tickets/merge", idToken, json.encodeToString(TicketMergeRequest(localTicketCount, "max")))
+        )
 }
 
 @Serializable
