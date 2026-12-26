@@ -4,32 +4,75 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.datastore.preferences.core.edit
-import com.example.openflight4and.data.AppPreferenceKeys
-import com.example.openflight4and.data.dataStore
+import com.example.openflight4and.data.TicketSpendResult
+import com.example.openflight4and.data.FlightSoundSettings
+import com.example.openflight4and.model.FlightSession
+import com.example.openflight4and.model.FocusLockAllowedAppEntry
+import com.example.openflight4and.model.FlightTimeDisplayMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class FlightServiceTest {
+    private val testRepository = TestRepository()
+
+    @Before
+    fun installIsolatedRepository() {
+        FlightService.repositoryFactoryForTests = { testRepository }
+    }
+
+    @After
+    fun stopServiceAndAwaitWork() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.stopService(Intent(context, FlightService::class.java))
+        withTimeout(10_000) {
+            while (FlightService.getServiceInstance() != null) delay(25)
+        }
+        withTimeout(10_000) { FlightService.awaitPendingTicketChargeForTests() }
+        FlightService.repositoryFactoryForTests = null
+    }
+
+    private class TestRepository : FlightService.Repository {
+        @Volatile var balance = 3
+        private val chargedFlights = mutableSetOf<String>()
+
+        override val focusLockEnabled = flowOf(false)
+        override val advancedLockEnabled = flowOf(false)
+        override val focusLockAllowedAppEntries = flowOf(emptyList<FocusLockAllowedAppEntry>())
+        override val focusLockTemporaryAllowedApps = flowOf(emptySet<String>())
+        override val focusLockTemporaryAllowedUntilMillis = flowOf(0L)
+        override val notificationUpdateSeconds = flowOf(10)
+        override val emergencyUnlockActiveUntilMillis = flowOf(0L)
+        override val flightSoundSettings = flowOf(FlightSoundSettings(false, "", null))
+        override val flightTimeDisplayMode = flowOf(FlightTimeDisplayMode.REMAINING)
+
+        override suspend fun saveSession(session: FlightSession) = Unit
+        override suspend fun saveDestinationAsCurrentLocation(destinationIata: String) = Unit
+        override suspend fun clearEmergencyUnlockActive() = Unit
+        override suspend fun syncPendingTicketEvents() = Unit
+        override suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult = synchronized(chargedFlights) {
+            if (!chargedFlights.add(flightId)) TicketSpendResult(true, 0)
+            else if (balance > 0) {
+                balance -= 1
+                TicketSpendResult(true, 1)
+            } else TicketSpendResult(false, 0, "insufficient")
+        }
+    }
+
     @Test
     fun serviceChargesOnceAtTenMinutesWithoutInflightScreen() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val flightId = "r05-headless-charge-flight"
-        context.dataStore.edit { preferences ->
-            preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 3
-            preferences.remove(AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS)
-            preferences.remove(AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS)
-            preferences.remove(AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID)
-            preferences.remove(AppPreferenceKeys.KEY_ACCOUNT_USER_CODE)
-        }
         val startIntent = Intent(context, FlightService::class.java)
             .putExtra("duration_minutes", 20)
             .putExtra("flight_id", flightId)
@@ -44,8 +87,8 @@ class FlightServiceTest {
                 FlightService.runtimeState.first { it.flightId == flightId && it.ticketCharged }
             }
             FlightService.jumpToElapsedSeconds(600)
-            kotlinx.coroutines.delay(1500)
-            assertEquals(2, context.dataStore.data.first()[AppPreferenceKeys.KEY_FLIGHT_TICKETS])
+            delay(1500)
+            assertEquals(2, testRepository.balance)
         } finally {
             context.stopService(Intent(context, FlightService::class.java))
         }
@@ -55,13 +98,6 @@ class FlightServiceTest {
     fun chargeAt600SecondsIsCommittedWhenFlightCompletesAtSameBoundary() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val flightId = "r05-completion-boundary-charge"
-        context.dataStore.edit { preferences ->
-            preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = 3
-            preferences.remove(AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS)
-            preferences.remove(AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS)
-            preferences.remove(AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID)
-            preferences.remove(AppPreferenceKeys.KEY_ACCOUNT_USER_CODE)
-        }
         try {
             ContextCompat.startForegroundService(
                 context,
@@ -77,9 +113,9 @@ class FlightServiceTest {
                 FlightService.runtimeState.first { it.flightId == flightId && !it.isRunning }
             }
             withTimeout(5_000) {
-                while (context.dataStore.data.first()[AppPreferenceKeys.KEY_FLIGHT_TICKETS] != 2) delay(25)
+                while (testRepository.balance != 2) delay(25)
             }
-            assertEquals(2, context.dataStore.data.first()[AppPreferenceKeys.KEY_FLIGHT_TICKETS])
+            assertEquals(2, testRepository.balance)
         } finally {
             context.stopService(Intent(context, FlightService::class.java))
         }

@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
@@ -15,27 +16,41 @@ import com.example.openflight4and.BuildConfig
 import com.example.openflight4and.MainActivity
 import com.example.openflight4and.R
 import com.example.openflight4and.data.AppRepository
-import com.example.openflight4and.data.AirportLoadState
-import com.example.openflight4and.model.FlightSession
-import com.example.openflight4and.focus.FocusLockUtils
-import com.example.openflight4and.model.Airport
 import com.example.openflight4and.data.FlightSoundSettings
-import com.example.openflight4and.data.dataStore
-import com.example.openflight4and.model.FlightTimeDisplayMode
+import com.example.openflight4and.data.TicketSpendResult
+import com.example.openflight4and.focus.FocusLockUtils
+import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.model.FocusLockAllowedAppEntry
+import com.example.openflight4and.model.FlightTimeDisplayMode
 import com.example.openflight4and.utils.FlightUtils
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.json.Json
-import androidx.datastore.preferences.core.edit
 import java.util.UUID
 import kotlin.math.ceil
 
 class FlightService : Service() {
+
+    internal interface Repository {
+        val focusLockEnabled: Flow<Boolean>
+        val advancedLockEnabled: Flow<Boolean>
+        val focusLockAllowedAppEntries: Flow<List<FocusLockAllowedAppEntry>>
+        val focusLockTemporaryAllowedApps: Flow<Set<String>>
+        val focusLockTemporaryAllowedUntilMillis: Flow<Long>
+        val notificationUpdateSeconds: Flow<Int>
+        val emergencyUnlockActiveUntilMillis: Flow<Long>
+        val flightSoundSettings: Flow<FlightSoundSettings>
+        val flightTimeDisplayMode: Flow<String>
+        suspend fun saveSession(session: com.example.openflight4and.model.FlightSession)
+        suspend fun clearEmergencyUnlockActive()
+        suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult
+        suspend fun syncPendingTicketEvents()
+        suspend fun saveDestinationAsCurrentLocation(destinationIata: String)
+    }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val terminalFinalizer = FlightTerminalFinalizer(serviceScope)
@@ -46,7 +61,7 @@ class FlightService : Service() {
     private var ticketChargeRetryAtMillis = 0L
     private var flightClock: FlightClock? = null
     private var terminalDecision = FlightTerminalDecision()
-    private lateinit var repository: AppRepository
+    private lateinit var repository: Repository
     private lateinit var focusLockOverlayController: FocusLockOverlayController
     private lateinit var backgroundNoisePlayer: FlightBackgroundNoisePlayer
     private var focusLockSettingsJob: Job? = null
@@ -79,7 +94,12 @@ class FlightService : Service() {
         const val ACTION_RESUME = "resume_flight"
         private const val TAG = "FlightService"
         private const val MIN_SESSION_HISTORY_MINUTES = 10
-        private val ticketChargeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        @Volatile internal var repositoryFactoryForTests: ((Context) -> Repository)? = null
+        @Volatile private var pendingTicketCharge: Job? = null
+
+        internal suspend fun awaitPendingTicketChargeForTests() {
+            pendingTicketCharge?.join()
+        }
 
         private val defaultFocusLockAllowedPackages = setOf(
         BuildConfig.APPLICATION_ID,
@@ -150,7 +170,27 @@ class FlightService : Service() {
         super.onCreate()
         debugLog("Service onCreate()")
         instance = this
-        repository = AppRepository(applicationContext)
+        repository = repositoryFactoryForTests?.invoke(applicationContext)
+            ?: AppRepository(applicationContext).let { appRepository ->
+                object : Repository {
+                    override val focusLockEnabled = appRepository.focusLockEnabled
+                    override val advancedLockEnabled = appRepository.advancedLockEnabled
+                    override val focusLockAllowedAppEntries = appRepository.focusLockAllowedAppEntries
+                    override val focusLockTemporaryAllowedApps = appRepository.focusLockTemporaryAllowedApps
+                    override val focusLockTemporaryAllowedUntilMillis = appRepository.focusLockTemporaryAllowedUntilMillis
+                    override val notificationUpdateSeconds = appRepository.notificationUpdateSeconds
+                    override val emergencyUnlockActiveUntilMillis = appRepository.emergencyUnlockActiveUntilMillis
+                    override val flightSoundSettings = appRepository.flightSoundSettings
+                    override val flightTimeDisplayMode = appRepository.flightTimeDisplayMode
+                    override suspend fun saveSession(session: FlightSession) = appRepository.saveSession(session)
+                    override suspend fun clearEmergencyUnlockActive() = appRepository.clearEmergencyUnlockActive()
+                    override suspend fun consumeTicketForLongFlightLocally(flightId: String) =
+                        appRepository.consumeTicketForLongFlightLocally(flightId)
+                    override suspend fun syncPendingTicketEvents() = appRepository.syncPendingTicketEvents()
+                    override suspend fun saveDestinationAsCurrentLocation(destinationIata: String) =
+                        appRepository.saveDestinationAsCurrentLocation(destinationIata)
+                }
+            }
         focusLockOverlayController = FocusLockOverlayController(applicationContext)
         backgroundNoisePlayer = FlightBackgroundNoisePlayer(applicationContext)
         createNotificationChannel()
@@ -515,18 +555,16 @@ class FlightService : Service() {
 
         val flightId = currentFlightId
         ticketChargeFlightId = flightId
-        ticketChargeJob = ticketChargeScope.launch {
+        ticketChargeJob = serviceScope.launch(Dispatchers.IO) {
             try {
                 val result = repository.consumeTicketForLongFlightLocally(flightId)
                 if (result.success) {
-                    ticketChargeScope.launch {
-                        try {
-                            repository.syncPendingTicketEvents()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            Log.e(TAG, "Failed to sync ticket charge for flight $flightId", error)
-                        }
+                    try {
+                        repository.syncPendingTicketEvents()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Failed to sync ticket charge for flight $flightId", error)
                     }
                 }
                 withContext(Dispatchers.Main) {
@@ -551,6 +589,7 @@ class FlightService : Service() {
                 }
             }
         }
+        pendingTicketCharge = ticketChargeJob
     }
 
     private fun handleInFlightScreenVisibilityChanged(isVisible: Boolean) {
@@ -649,25 +688,7 @@ class FlightService : Service() {
      */
     private suspend fun saveDestinationAsCurrentLocation(destinationIata: String) {
         try {
-            // 怨듯빆 紐⑸줉?먯꽌 ?꾩갑吏 李얘린
-            val airportState = repository.airports.first { it !is AirportLoadState.Loading }
-            val allAirports = (airportState as? AirportLoadState.Loaded)?.airports.orEmpty()
-
-            val destinationAirport = allAirports.find { it.iata == destinationIata }
-
-            if (destinationAirport != null) {
-                // DataStore ?????- AppRepository ? ?숈씪?????ъ슜
-                val key = com.example.openflight4and.data.AppRepository.KEY_CURRENT_LOCATION
-                debugLog("Saving current location with key: $key")
-                applicationContext.dataStore.edit { preferences ->
-                    preferences[key] =
-                        Json.encodeToString(Airport.serializer(), destinationAirport)
-                    debugLog("Current location DataStore updated")
-                }
-                debugLog("Current location saved to: $destinationIata")
-            } else {
-                debugLog("Destination airport not found: $destinationIata")
-            }
+            repository.saveDestinationAsCurrentLocation(destinationIata)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save current location", e)
         }
@@ -744,7 +765,12 @@ class FlightService : Service() {
         timerJob?.cancel()
         flightClock = null
         backgroundNoisePlayer.stop()
-        serviceScope.cancel()
+        val chargeJob = ticketChargeJob
+        if (chargeJob?.isActive == true) chargeJob.invokeOnCompletion {
+            serviceScope.cancel()
+            if (pendingTicketCharge === chargeJob) pendingTicketCharge = null
+        }
+        else serviceScope.cancel()
         focusLockOverlayController.destroy()
         super.onDestroy()
     }

@@ -7,6 +7,7 @@ import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.model.FlightTicketHistoryEntry
 import com.example.openflight4and.model.FocusLockAllowedAppEntry
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,6 +103,13 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
 
     suspend fun saveSession(session: FlightSession) {
         flightSessionRepository.saveSession(session)
+    }
+
+    suspend fun saveDestinationAsCurrentLocation(destinationIata: String) {
+        val airportState = airportRepository.state.first { it !is AirportLoadState.Loading }
+        val airport = (airportState as? AirportLoadState.Loaded)?.airports
+            ?.firstOrNull { it.iata == destinationIata } ?: return
+        settingsRepository.setCurrentLocation(airport)
     }
 
     suspend fun setUnitSystem(unit: String) {
