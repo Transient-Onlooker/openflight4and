@@ -386,7 +386,7 @@ class AppRepositoryInstrumentedTest {
         assertEquals(4, preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS])
         assertEquals(originalHistory, preferences[AppPreferenceKeys.KEY_TICKET_HISTORY])
         assertNull(preferences[AppPreferenceKeys.walletBalance("legacy_local")])
-        assertNull(preferences[AppPreferenceKeys.walletBalance("signed_out_local")])
+        assertEquals(0, preferences[AppPreferenceKeys.walletBalance("signed_out_local")])
         assertEquals(4, tickets.legacyTicketData.first().balance)
         assertEquals("ownerless", Json.parseToJsonElement(requireNotNull(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])).jsonArray.single().jsonObject.getValue("clientEventId").jsonPrimitive.content)
         assertEquals(0, tickets.mergeLocalTicketsWithAccount("B", 0))
