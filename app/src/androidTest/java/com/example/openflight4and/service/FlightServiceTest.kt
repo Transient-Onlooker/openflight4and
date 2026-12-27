@@ -86,7 +86,10 @@ class FlightServiceTest {
 
             // A null restart intent has no command payload. It must not fabricate a new
             // flight or use a guessed startId to stop the currently running service.
-            val result = FlightService.getServiceInstance()!!.onStartCommand(null, 0, 0)
+            var result = 0
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                result = FlightService.getServiceInstance()!!.onStartCommand(null, 0, 0)
+            }
 
             assertEquals(android.app.Service.START_STICKY, result)
             assertEquals(flightId, FlightService.runtimeState.value.flightId)
