@@ -198,6 +198,13 @@ class FlightService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null) {
+            if (_isRunning) return START_STICKY
+            debugLog("Stopping after null start command without a recoverable flight")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
         val isFlightStart = intent?.action !in setOf(ACTION_STOP, ACTION_PAUSE, ACTION_RESUME)
         if (terminalWrites.deferCommand(
                 command = Triple(intent, flags, startId),

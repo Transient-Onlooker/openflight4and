@@ -70,6 +70,33 @@ class FlightServiceTest {
     }
 
     @Test
+    fun nullStartCommandDoesNotInterruptRunningFlight() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val flightId = "r05-null-intent-flight"
+        try {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, FlightService::class.java)
+                    .putExtra("duration_minutes", 10)
+                    .putExtra("flight_id", flightId)
+            )
+            withTimeout(10_000) {
+                FlightService.runtimeState.first { it.isRunning && it.flightId == flightId }
+            }
+
+            // A null restart intent has no command payload. It must not fabricate a new
+            // flight or use a guessed startId to stop the currently running service.
+            val result = FlightService.getServiceInstance()!!.onStartCommand(null, 0, 0)
+
+            assertEquals(android.app.Service.START_STICKY, result)
+            assertEquals(flightId, FlightService.runtimeState.value.flightId)
+            assertTrue(FlightService.isServiceRunning())
+        } finally {
+            context.stopService(Intent(context, FlightService::class.java))
+        }
+    }
+
+    @Test
     fun serviceChargesOnceAtTenMinutesWithoutInflightScreen() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val flightId = "r05-headless-charge-flight"
