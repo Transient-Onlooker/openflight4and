@@ -187,7 +187,7 @@ fun InFlightScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val serviceRuntimeState by FlightService.runtimeState.collectAsState()
     val fallbackFlightId = remember { UUID.randomUUID().toString() }
-    val sessionFlightId = draft.flightId ?: serviceRuntimeState.flightId ?: fallbackFlightId
+    val sessionFlightId = serviceRuntimeState.flightId ?: draft.flightId ?: fallbackFlightId
     val advancedLockEnabled by repository.advancedLockEnabled.collectAsState(initial = false)
     val advancedLockPinEnabled by repository.focusLockPinEnabled.collectAsState(initial = false)
     val focusLockEnabled by repository.focusLockEnabled.collectAsState(initial = false)
@@ -785,8 +785,8 @@ fun InFlightScreen(
     }
 
     // ?????轅붽틓???????????袁⑸즴筌?씛彛?????????ル???? ??????
-    LaunchedEffect(secondsElapsed, totalSeconds) {
-        if (secondsElapsed >= totalSeconds && totalSeconds > 0) {
+    LaunchedEffect(secondsElapsed, totalSeconds, isPaused) {
+        if (!isPaused && secondsElapsed >= totalSeconds && totalSeconds > 0) {
             if (hasServiceRuntimeState) {
                 awaitingServiceShutdownExit = true
             } else {

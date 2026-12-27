@@ -1,6 +1,7 @@
 package com.example.openflight4and
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
@@ -18,6 +19,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.openflight4and.data.AppRepository
+import com.example.openflight4and.service.ActiveFlightStore
+import com.example.openflight4and.service.FlightService
 import com.example.openflight4and.ui.LocalAppRepository
 import com.example.openflight4and.ui.MainScreen
 import com.example.openflight4and.ui.theme.OpenFlightTheme
@@ -57,6 +60,19 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val journal = ActiveFlightStore(this).loadJournal()
+        if (journal != null && (!journal.flight.finished || journal.deferred.isNotEmpty() ||
+                journal.flight.outstandingCharges.isNotEmpty()) &&
+            FlightService.getServiceInstance() == null) {
+            ContextCompat.startForegroundService(
+                this, Intent(this, FlightService::class.java).setAction(FlightService.ACTION_RECOVER)
+            )
+        }
+        lifecycleScope.launch { repository.syncPendingTicketEvents() }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

@@ -25,9 +25,13 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class FlightServiceTest {
     private val testRepository = TestRepository()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val store = ActiveFlightStore(context, "active-flight-test.json")
 
     @Before
     fun installIsolatedRepository() {
+        store.save(null)
+        FlightService.storeFactoryForTests = { store }
         FlightService.repositoryFactoryForTests = { testRepository }
     }
 
@@ -40,10 +44,16 @@ class FlightServiceTest {
         }
         withTimeout(10_000) { FlightService.awaitPendingTicketChargeForTests() }
         FlightService.repositoryFactoryForTests = null
+        FlightService.storeFactoryForTests = null
+        store.save(null)
     }
 
     private class TestRepository : FlightService.Repository {
         @Volatile var balance = 3
+        @Volatile var destination: String? = null
+        @Volatile var clearCount = 0
+        @Volatile var failClear = false
+        val sessions = java.util.concurrent.ConcurrentHashMap<String, FlightSession>()
         private val chargedFlights = mutableSetOf<String>()
 
         override val focusLockEnabled = flowOf(false)
@@ -56,13 +66,21 @@ class FlightServiceTest {
         override val flightSoundSettings = flowOf(FlightSoundSettings(false, "", null))
         override val flightTimeDisplayMode = flowOf(FlightTimeDisplayMode.REMAINING)
 
-        override suspend fun saveSession(session: FlightSession) = Unit
-        override suspend fun saveDestinationAsCurrentLocation(destinationIata: String) = Unit
-        override suspend fun clearEmergencyUnlockActive() = Unit
+        override suspend fun saveSession(session: FlightSession) {
+            sessions.putIfAbsent(checkNotNull(session.flightId), session)
+        }
+        override suspend fun saveDestinationAsCurrentLocation(destinationIata: String) {
+            destination = destinationIata
+        }
+        override suspend fun clearEmergencyUnlockActive() {
+            if (failClear) error("simulated interrupted terminal cleanup")
+            clearCount++
+        }
         override suspend fun syncPendingTicketEvents() = Unit
         override suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult = synchronized(chargedFlights) {
-            if (!chargedFlights.add(flightId)) TicketSpendResult(true, 0)
+            if (flightId in chargedFlights) TicketSpendResult(true, 0)
             else if (balance > 0) {
+                chargedFlights.add(flightId)
                 balance -= 1
                 TicketSpendResult(true, 1)
             } else TicketSpendResult(false, 0, "insufficient")
@@ -199,5 +217,154 @@ class FlightServiceTest {
             context.stopService(Intent(context, FlightService::class.java))
         }
         Unit
+    }
+
+    private fun startRecovery() {
+        ContextCompat.startForegroundService(
+            context, Intent(context, FlightService::class.java).setAction(FlightService.ACTION_RECOVER)
+        )
+    }
+
+    private suspend fun destroyService() {
+        context.stopService(Intent(context, FlightService::class.java))
+        withTimeout(10_000) {
+            while (FlightService.getServiceInstance() != null) delay(25)
+        }
+    }
+
+    private fun savedFlight(checkpoint: FlightCheckpoint, terminal: FlightEnding? = null) = ActiveFlight(
+        flightId = "durable-flight",
+        durationMinutes = 20,
+        originIata = "ICN",
+        destinationIata = "NRT",
+        originName = "Incheon",
+        destinationName = "Narita",
+        flightNumber = "OF123",
+        seatNumber = "3A",
+        focusCategory = "Study",
+        distanceKm = 1260,
+        startedAtMillis = 1000L,
+        timeScale = 1f,
+        notificationUpdateSeconds = 10,
+        checkpoint = checkpoint,
+        terminal = terminal
+    )
+
+    @Test
+    fun pausedFlightSurvivesServiceRecreationWithSameIdentityAndProgress() = runBlocking {
+        val id = "paused-recreation"
+        ContextCompat.startForegroundService(context, Intent(context, FlightService::class.java)
+            .putExtra("duration_minutes", 20).putExtra("flight_id", id)
+            .putExtra("origin_iata", "ICN").putExtra("destination_iata", "NRT"))
+        withTimeout(10_000) { FlightService.runtimeState.first { it.isRunning && it.flightId == id } }
+        context.startService(Intent(context, FlightService::class.java).setAction(FlightService.ACTION_PAUSE))
+        withTimeout(10_000) { FlightService.runtimeState.first { it.isPaused } }
+        FlightService.jumpToElapsedSeconds(321)
+        withTimeout(10_000) { FlightService.runtimeState.first { it.secondsElapsed == 321L } }
+        destroyService()
+        startRecovery()
+        val state = withTimeout(10_000) { FlightService.runtimeState.first { it.isRunning && it.flightId == id } }
+        assertTrue(state.isPaused)
+        assertEquals(321L, state.secondsElapsed)
+        assertEquals("ICN", state.originIata)
+        assertEquals("NRT", state.destinationIata)
+        assertEquals(1200L, state.totalSeconds)
+    }
+
+    @Test
+    fun rebootRecoveryPausesAtLastCheckpointAndKeepsPendingCharge() = runBlocking {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val boot = ActiveFlightStore.bootCount(context)
+        store.save(savedFlight(FlightCheckpoint(boot + 1, now, 600_000.0, 600_000L))
+            .copy(chargePending = true))
+        // The debit completed, but the service died before acknowledging it in the journal.
+        testRepository.consumeTicketForLongFlightLocally("durable-flight")
+        startRecovery()
+        val state = withTimeout(10_000) {
+            FlightService.runtimeState.first { it.isRunning && it.flightId == "durable-flight" && it.ticketCharged }
+        }
+        assertTrue(state.isPaused)
+        assertEquals(600L, state.secondsElapsed)
+        assertEquals(2, testRepository.balance)
+        assertFalse(checkNotNull(store.load()).chargePending)
+    }
+
+    @Test
+    fun recoveryDrainsQueuedStartAndPauseAfterInterruptedTerminalCleanup() = runBlocking {
+        val checkpoint = FlightCheckpoint(ActiveFlightStore.bootCount(context), android.os.SystemClock.elapsedRealtime())
+        testRepository.failClear = true
+        store.save(savedFlight(checkpoint, FlightEnding(false, 1000L)))
+        startRecovery()
+        withTimeout(10_000) {
+            FlightService.runtimeState.first { it.flightId == "durable-flight" && !it.isRunning }
+        }
+        context.startService(Intent(context, FlightService::class.java)
+            .putExtra("duration_minutes", 30).putExtra("flight_id", "next-flight"))
+        context.startService(Intent(context, FlightService::class.java).setAction(FlightService.ACTION_PAUSE))
+        withTimeout(10_000) {
+            while (store.loadJournal()?.deferred?.size != 2) delay(25)
+        }
+        destroyService()
+        testRepository.failClear = false
+        startRecovery()
+        val state = withTimeout(10_000) {
+            FlightService.runtimeState.first { it.flightId == "next-flight" && it.isPaused }
+        }
+        assertEquals(1800L, state.totalSeconds)
+        assertEquals(1, testRepository.clearCount)
+        assertTrue(checkNotNull(store.loadJournal()).deferred.isEmpty())
+    }
+
+    @Test
+    fun stoppedFlightRetainsUnpaidChargeUntilLaterRecovery() = runBlocking {
+        val checkpoint = FlightCheckpoint(
+            ActiveFlightStore.bootCount(context), android.os.SystemClock.elapsedRealtime(),
+            600_000.0, 600_000L
+        )
+        testRepository.balance = 0
+        store.save(savedFlight(checkpoint, FlightEnding(false, 601_000L)).copy(chargePending = true))
+        startRecovery()
+        withTimeout(10_000) {
+            while (store.load()?.finished != true || FlightService.getServiceInstance() != null) delay(25)
+        }
+        assertEquals(setOf("durable-flight"), checkNotNull(store.load()).outstandingCharges)
+        assertFalse(testRepository.sessions.getValue("durable-flight").isCompleted)
+        assertTrue(testRepository.destination == null)
+        testRepository.balance = 1
+        startRecovery()
+        withTimeout(10_000) {
+            while (store.load()?.outstandingCharges?.isEmpty() != true) delay(25)
+        }
+        assertEquals(0, testRepository.balance)
+        assertEquals(1, testRepository.clearCount)
+        assertEquals(1, testRepository.sessions.size)
+    }
+
+    @Test
+    fun terminalReplayUsesFrozenSessionAndRetriesInterruptedCleanup() = runBlocking {
+        val boot = ActiveFlightStore.bootCount(context)
+        val ending = FlightEnding(true, 601_000L)
+        val checkpoint = FlightCheckpoint(boot, android.os.SystemClock.elapsedRealtime(), 1_200_000.0, 600_000L)
+        store.save(savedFlight(checkpoint, ending).copy(chargePending = true))
+        testRepository.failClear = true
+        startRecovery()
+        withTimeout(10_000) {
+            while (testRepository.sessions.isEmpty()) delay(25)
+        }
+        assertFalse(checkNotNull(store.load()).finished)
+        destroyService()
+        testRepository.failClear = false
+        startRecovery()
+        withTimeout(10_000) {
+            while (store.load()?.finished != true) delay(25)
+        }
+        val session = testRepository.sessions.getValue("durable-flight")
+        assertEquals(1, testRepository.sessions.size)
+        assertEquals(ending.endTime, session.endTime)
+        assertTrue(session.isCompleted)
+        assertEquals(10, session.durationMinutes)
+        assertEquals("NRT", testRepository.destination)
+        assertEquals(2, testRepository.balance)
+        assertEquals(1, testRepository.clearCount)
     }
 }
