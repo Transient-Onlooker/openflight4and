@@ -31,11 +31,12 @@ internal class TicketRepository(
     companion object {
         private val syncLock = Mutex()
         private const val LEGACY_LOCAL_WALLET = "legacy_local"
+        private const val SIGNED_OUT_WALLET = "signed_out_local"
     }
 
     val flightTickets: Flow<Int> = preferencesStore.data.map { preferences ->
         preferences[AppPreferenceKeys.walletBalance(preferences.walletOwner())]
-            ?: if (preferences.linkedAccountUid() == null) preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0 else 0
+            ?: 0
     }
     val hasCheckedInToday: Flow<Boolean> = preferencesStore.data.map { preferences ->
         preferences[AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE] == LocalDate.now().toString()
@@ -44,16 +45,20 @@ internal class TicketRepository(
         val owner = preferences.walletOwner()
         decodeTicketHistory(
             preferences[AppPreferenceKeys.walletHistory(owner)]
-                ?: if (preferences.linkedAccountUid() == null) preferences[AppPreferenceKeys.KEY_TICKET_HISTORY] else null
         ).sortedByDescending { it.timestamp }
     }
     val legacyTicketData: Flow<LegacyTicketData> = preferencesStore.data.map { preferences ->
         val rawHistory = preferences[AppPreferenceKeys.KEY_TICKET_HISTORY]
         val decoded = decodeLegacyTicketHistory(rawHistory)
+        val previousLocalHistory = preferences[AppPreferenceKeys.walletHistory(LEGACY_LOCAL_WALLET)]
+        val previousLocalDecoded = decodeLegacyTicketHistory(previousLocalHistory)
         LegacyTicketData(
             balance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS],
             history = decoded.first,
-            historyCorrupted = decoded.second
+            historyCorrupted = decoded.second,
+            previousLocalBalance = preferences[AppPreferenceKeys.walletBalance(LEGACY_LOCAL_WALLET)],
+            previousLocalHistory = previousLocalDecoded.first,
+            previousLocalHistoryCorrupted = previousLocalDecoded.second
         )
     }
 
@@ -63,7 +68,6 @@ internal class TicketRepository(
 
         preferencesStore.edit { preferences ->
             val owner = preferences.walletOwner()
-            preferences.initializeLegacyWalletIfNeeded(owner)
             val balanceKey = AppPreferenceKeys.walletBalance(owner)
             val historyKey = AppPreferenceKeys.walletHistory(owner)
             if (preferences[AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE] == today) {
@@ -115,7 +119,6 @@ internal class TicketRepository(
 
         preferencesStore.edit { preferences ->
             val owner = preferences.walletOwner()
-            preferences.initializeLegacyWalletIfNeeded(owner)
             val balanceKey = AppPreferenceKeys.walletBalance(owner)
             val historyKey = AppPreferenceKeys.walletHistory(owner)
             val currentBalance = preferences[balanceKey] ?: 0
@@ -185,7 +188,7 @@ internal class TicketRepository(
         return syncLock.withLock {
             syncPendingTicketEventsLocked()
             val requestUid = preferencesStore.data.first().linkedAccountUid()
-            val requestOwner = requestUid?.let(::walletOwnerKey) ?: LEGACY_LOCAL_WALLET
+            val requestOwner = requestUid?.let(::walletOwnerKey) ?: SIGNED_OUT_WALLET
             if (requestUid != null) {
                 val pending = decodePendingEvents(
                     preferencesStore.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
@@ -220,7 +223,6 @@ internal class TicketRepository(
             var applied = false
             preferencesStore.edit { preferences ->
                 if (preferences.walletOwner() != requestOwner) return@edit
-                preferences.initializeLegacyWalletIfNeeded(requestOwner)
                 val balanceKey = AppPreferenceKeys.walletBalance(requestOwner)
                 val historyKey = AppPreferenceKeys.walletHistory(requestOwner)
                 val redeemedCodesKey = AppPreferenceKeys.walletRedeemedCodes(requestOwner)
@@ -306,7 +308,6 @@ internal class TicketRepository(
 
         preferencesStore.edit { preferences ->
             val owner = preferences.walletOwner()
-            preferences.initializeLegacyWalletIfNeeded(owner)
             val balanceKey = AppPreferenceKeys.walletBalance(owner)
             val historyKey = AppPreferenceKeys.walletHistory(owner)
             val isSameDay = preferences[AppPreferenceKeys.KEY_AD_REWARD_DATE] == today
@@ -524,16 +525,7 @@ internal class TicketRepository(
             it.isNotBlank() && !this[AppPreferenceKeys.KEY_ACCOUNT_USER_CODE].isNullOrBlank()
         }
 
-    private fun Preferences.walletOwner(): String = linkedAccountUid()?.let(::walletOwnerKey) ?: LEGACY_LOCAL_WALLET
-
-    private fun MutablePreferences.initializeLegacyWalletIfNeeded(owner: String) {
-        if (owner != LEGACY_LOCAL_WALLET || this[AppPreferenceKeys.KEY_LEGACY_WALLET_INITIALIZED] == true) return
-        val balanceKey = AppPreferenceKeys.walletBalance(LEGACY_LOCAL_WALLET)
-        val historyKey = AppPreferenceKeys.walletHistory(LEGACY_LOCAL_WALLET)
-        if (this[balanceKey] == null) this[balanceKey] = this[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
-        if (this[historyKey] == null) this[AppPreferenceKeys.KEY_TICKET_HISTORY]?.let { this[historyKey] = it }
-        this[AppPreferenceKeys.KEY_LEGACY_WALLET_INITIALIZED] = true
-    }
+    private fun Preferences.walletOwner(): String = linkedAccountUid()?.let(::walletOwnerKey) ?: SIGNED_OUT_WALLET
 
     private fun walletOwnerKey(uid: String): String = "uid_$uid"
 

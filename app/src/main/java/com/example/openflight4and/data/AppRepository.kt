@@ -38,9 +38,13 @@ interface AppRepositoryDataSource {
 data class LegacyTicketData(
     val balance: Int? = null,
     val history: List<FlightTicketHistoryEntry> = emptyList(),
-    val historyCorrupted: Boolean = false
+    val historyCorrupted: Boolean = false,
+    val previousLocalBalance: Int? = null,
+    val previousLocalHistory: List<FlightTicketHistoryEntry> = emptyList(),
+    val previousLocalHistoryCorrupted: Boolean = false
 ) {
-    val hasData: Boolean get() = balance != null || history.isNotEmpty() || historyCorrupted
+    val hasData: Boolean get() = balance != null || history.isNotEmpty() || historyCorrupted ||
+        previousLocalBalance != null || previousLocalHistory.isNotEmpty() || previousLocalHistoryCorrupted
 }
 
 class AppRepository(private val context: Context) : AppRepositoryDataSource {

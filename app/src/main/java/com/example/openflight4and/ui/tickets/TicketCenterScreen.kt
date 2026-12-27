@@ -321,6 +321,23 @@ fun TicketCenterScreen(
                                     TicketHistoryItem(entry = entry)
                                 }
                             }
+                            if (uiState.legacyTicketData.previousLocalBalance != null ||
+                                uiState.legacyTicketData.previousLocalHistory.isNotEmpty() ||
+                                uiState.legacyTicketData.previousLocalHistoryCorrupted
+                            ) {
+                                Text(stringResource(R.string.tickets_legacy_previous_local), color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                uiState.legacyTicketData.previousLocalBalance?.let { balance ->
+                                    Text(stringResource(R.string.tickets_legacy_balance, balance), color = Color.White)
+                                }
+                                if (uiState.legacyTicketData.previousLocalHistoryCorrupted) {
+                                    Text(stringResource(R.string.tickets_legacy_history_corrupted), color = MaterialTheme.colorScheme.error)
+                                } else {
+                                    uiState.legacyTicketData.previousLocalHistory.forEach { entry ->
+                                        TicketHistoryItem(entry = entry)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
