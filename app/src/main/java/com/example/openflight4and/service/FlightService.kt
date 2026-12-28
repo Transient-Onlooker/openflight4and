@@ -15,6 +15,7 @@ import com.example.openflight4and.BuildConfig
 import com.example.openflight4and.MainActivity
 import com.example.openflight4and.R
 import com.example.openflight4and.data.AppRepository
+import com.example.openflight4and.data.dataStore
 import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.focus.FocusLockUtils
@@ -30,12 +31,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
-import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.core.edit
 import kotlin.math.ceil
-
-// DataStore Extension
-val android.content.Context.dataStore by preferencesDataStore(name = "settings")
 
 class FlightService : Service() {
 

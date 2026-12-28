@@ -30,7 +30,6 @@ internal class TicketRepository(
 
     companion object {
         private val syncLock = Mutex()
-        private const val LEGACY_LOCAL_WALLET = "legacy_local"
         private const val SIGNED_OUT_WALLET = "signed_out_local"
     }
 
@@ -46,20 +45,6 @@ internal class TicketRepository(
         decodeTicketHistory(
             preferences[AppPreferenceKeys.walletHistory(owner)]
         ).sortedByDescending { it.timestamp }
-    }
-    val legacyTicketData: Flow<LegacyTicketData> = preferencesStore.data.map { preferences ->
-        val rawHistory = preferences[AppPreferenceKeys.KEY_TICKET_HISTORY]
-        val decoded = decodeLegacyTicketHistory(rawHistory)
-        val previousLocalHistory = preferences[AppPreferenceKeys.walletHistory(LEGACY_LOCAL_WALLET)]
-        val previousLocalDecoded = decodeLegacyTicketHistory(previousLocalHistory)
-        LegacyTicketData(
-            balance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS],
-            history = decoded.first,
-            historyCorrupted = decoded.second,
-            previousLocalBalance = preferences[AppPreferenceKeys.walletBalance(LEGACY_LOCAL_WALLET)],
-            previousLocalHistory = previousLocalDecoded.first,
-            previousLocalHistoryCorrupted = previousLocalDecoded.second
-        )
     }
 
     suspend fun claimDailyCheckIn(): DailyCheckInResult {
@@ -288,16 +273,6 @@ internal class TicketRepository(
         }
     }
 
-    private fun decodeLegacyTicketHistory(value: String?): Pair<List<FlightTicketHistoryEntry>, Boolean> {
-        if (value == null) return emptyList<FlightTicketHistoryEntry>() to false
-        return try {
-            Json.decodeFromString<List<FlightTicketHistoryEntry>>(value) to false
-        } catch (e: Exception) {
-            reportDataError("Failed to decode legacy ticket history", e)
-            emptyList<FlightTicketHistoryEntry>() to true
-        }
-    }
-
     private suspend fun rewardTicketFromAdInternal(detailResId: Int): AdTicketRewardResult {
         val today = LocalDate.now().toString()
         var result = AdTicketRewardResult(
@@ -409,13 +384,10 @@ internal class TicketRepository(
     suspend fun resetTicketData() {
         preferencesStore.edit { preferences ->
             preferences.asMap().keys.filter { it.name.startsWith("wallet_") }.forEach { preferences.remove(it) }
-            preferences.remove(AppPreferenceKeys.KEY_FLIGHT_TICKETS)
             preferences.remove(AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE)
             preferences.remove(AppPreferenceKeys.KEY_AD_REWARD_DATE)
             preferences.remove(AppPreferenceKeys.KEY_AD_WATCH_COUNT_TODAY)
             preferences.remove(AppPreferenceKeys.KEY_AD_REWARD_PROGRESS)
-            preferences.remove(AppPreferenceKeys.KEY_TICKET_HISTORY)
-            preferences.remove(AppPreferenceKeys.KEY_USED_REDEEM_CODES)
             preferences.remove(AppPreferenceKeys.KEY_INSTALLATION_ID)
             preferences.remove(AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS)
         }

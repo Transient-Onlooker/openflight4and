@@ -8,7 +8,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.openflight4and.data.AppRepository
 import com.example.openflight4and.data.AppRepositoryDataSource
 import com.example.openflight4and.data.DailyCheckInResult
-import com.example.openflight4and.data.LegacyTicketData
 import com.example.openflight4and.data.RedeemCodeResult
 import com.example.openflight4and.model.FlightTicketHistoryEntry
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -24,7 +23,6 @@ data class TicketCenterUiState(
     val ticketBalance: Int = 0,
     val hasCheckedInToday: Boolean = false,
     val ticketHistory: List<FlightTicketHistoryEntry> = emptyList(),
-    val legacyTicketData: LegacyTicketData = LegacyTicketData(),
     val redeemCode: String = "",
     val isWatchingAd: Boolean = false,
     val adSecondsRemaining: Int = 30
@@ -50,22 +48,19 @@ class TicketCenterViewModel(
             combine(
                 repository.flightTickets,
                 repository.hasCheckedInToday,
-                repository.ticketHistory,
-                repository.legacyTicketData
-            ) { ticketBalance, hasCheckedInToday, ticketHistory, legacyTicketData ->
+                repository.ticketHistory
+            ) { ticketBalance, hasCheckedInToday, ticketHistory ->
                 TicketCenterUiState(
                     ticketBalance = ticketBalance,
                     hasCheckedInToday = hasCheckedInToday,
-                    ticketHistory = ticketHistory,
-                    legacyTicketData = legacyTicketData
+                    ticketHistory = ticketHistory
                 )
             }.collectLatest { ticketState ->
                 _uiState.update { state ->
                     state.copy(
                         ticketBalance = ticketState.ticketBalance,
                         hasCheckedInToday = ticketState.hasCheckedInToday,
-                        ticketHistory = ticketState.ticketHistory,
-                        legacyTicketData = ticketState.legacyTicketData
+                        ticketHistory = ticketState.ticketHistory
                     )
                 }
             }
