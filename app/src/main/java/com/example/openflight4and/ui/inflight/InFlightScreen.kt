@@ -692,8 +692,9 @@ fun InFlightScreen(
         }
     }
 
-    LaunchedEffect(secondsElapsed, totalSeconds, ticketCharged, sessionFlightId, draft.walletOwner) {
-        if (hasServiceRuntimeState || totalSeconds < 600 || ticketCharged || secondsElapsed < 600) {
+    val canRunFallback = !hasServiceRuntimeState && !awaitingServiceShutdownExit && !flightExitHandled
+    LaunchedEffect(canRunFallback, fallbackSecondsElapsed, totalSeconds, ticketCharged, sessionFlightId, draft.walletOwner) {
+        if (!canRunFallback || totalSeconds < 600 || ticketCharged || fallbackSecondsElapsed < 600) {
             return@LaunchedEffect
         }
 
@@ -794,7 +795,7 @@ fun InFlightScreen(
 
     // ?????轅붽틓???????????袁⑸즴筌?씛彛?????????ル???? ??????
     LaunchedEffect(secondsElapsed, totalSeconds, isPaused) {
-        if (!isPaused && secondsElapsed >= totalSeconds && totalSeconds > 0) {
+        if (!awaitingServiceShutdownExit && !flightExitHandled && !isPaused && secondsElapsed >= totalSeconds && totalSeconds > 0) {
             if (hasServiceRuntimeState) {
                 awaitingServiceShutdownExit = true
             } else {
