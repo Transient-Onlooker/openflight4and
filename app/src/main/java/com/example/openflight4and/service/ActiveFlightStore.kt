@@ -69,7 +69,7 @@ internal data class FlightJournal(
     val deferred: List<DeferredFlightCommand> = emptyList()
 )
 
-internal class ActiveFlightStore(context: Context, fileName: String = "active-flight.json") {
+internal open class ActiveFlightStore(context: Context, fileName: String = "active-flight.json") {
     private val file = AtomicFile(File(context.noBackupFilesDir, fileName))
 
     fun load(): ActiveFlight? = loadJournal()?.flight
@@ -92,7 +92,7 @@ internal class ActiveFlightStore(context: Context, fileName: String = "active-fl
         return Json.decodeFromString<FlightJournal?>(bytes.decodeToString())
     }
 
-    fun save(flight: ActiveFlight?, deferred: List<DeferredFlightCommand> = emptyList()) {
+    open fun save(flight: ActiveFlight?, deferred: List<DeferredFlightCommand> = emptyList()) {
         val journal = flight?.let { FlightJournal(it, deferred) }
         val bytes = Json.encodeToString(journal).encodeToByteArray()
         val stream = file.startWrite()

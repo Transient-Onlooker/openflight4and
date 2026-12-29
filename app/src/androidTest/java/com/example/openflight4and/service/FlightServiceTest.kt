@@ -53,6 +53,7 @@ class FlightServiceTest {
         @Volatile var destination: String? = null
         @Volatile var clearCount = 0
         @Volatile var failClear = false
+        @Volatile var failNextCharge = false
         val sessions = java.util.concurrent.ConcurrentHashMap<String, FlightSession>()
         private val chargedFlights = mutableSetOf<String>()
 
@@ -78,6 +79,10 @@ class FlightServiceTest {
         }
         override suspend fun syncPendingTicketEvents() = Unit
         override suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult = synchronized(chargedFlights) {
+            if (failNextCharge) {
+                failNextCharge = false
+                throw java.io.IOException("temporary charge failure")
+            }
             if (flightId in chargedFlights) TicketSpendResult(true, 0)
             else if (balance > 0) {
                 chargedFlights.add(flightId)
@@ -342,6 +347,51 @@ class FlightServiceTest {
         val journal = checkNotNull(store.loadJournal())
         assertEquals("next-flight", journal.flight.flightId)
         assertTrue(journal.deferred.isEmpty())
+    }
+
+    @Test
+    fun failedTimerWriteStopsServiceAndKeepsLastCheckpoint() = runBlocking {
+        val saved = savedFlight(FlightCheckpoint(
+            ActiveFlightStore.bootCount(context), android.os.SystemClock.elapsedRealtime()
+        ))
+        store.save(saved)
+        val firstWrite = kotlinx.coroutines.CompletableDeferred<ActiveFlight>()
+        FlightService.storeFactoryForTests = {
+            object : ActiveFlightStore(context, "active-flight-test.json") {
+                override fun save(flight: ActiveFlight?, deferred: List<DeferredFlightCommand>) {
+                    if (firstWrite.isCompleted) throw java.io.IOException("storage full")
+                    super.save(flight, deferred)
+                    firstWrite.complete(checkNotNull(flight))
+                }
+            }
+        }
+        startRecovery()
+        val committed = withTimeout(10_000) { firstWrite.await() }
+        FlightService.jumpToElapsedSeconds(42)
+        withTimeout(10_000) {
+            while (FlightService.getServiceInstance() != null) delay(25)
+        }
+        assertEquals(committed, store.load())
+        assertFalse(FlightService.isServiceRunning())
+    }
+
+    @Test
+    fun finishedFlightRetriesTransientChargeFailureWithoutAnotherLaunch() = runBlocking {
+        val checkpoint = FlightCheckpoint(
+            ActiveFlightStore.bootCount(context), android.os.SystemClock.elapsedRealtime(),
+            600_000.0, 600_000L
+        )
+        testRepository.failNextCharge = true
+        store.save(savedFlight(checkpoint, FlightEnding(false, 601_000L)).copy(
+            finished = true, chargePending = true, outstandingCharges = setOf("durable-flight")
+        ))
+        startRecovery()
+        withTimeout(10_000) {
+            while (store.load()?.ticketCharged != true || FlightService.getServiceInstance() != null) delay(25)
+        }
+        assertEquals(2, testRepository.balance)
+        assertTrue(checkNotNull(store.load()).outstandingCharges.isEmpty())
+        assertTrue(testRepository.sessions.isEmpty())
     }
 
     @Test

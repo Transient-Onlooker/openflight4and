@@ -357,6 +357,7 @@
     <!-- Notifications -->
     <string name="flight_notification_preparing">Preparing flight...</string>
     <string name="flight_recovery_failed">Could not read the saved flight. Your flight data has been preserved.</string>
+    <string name="flight_save_failed">Could not save your flight. Check your storage and reopen the app to recover the last saved state.</string>
     <string name="flight_notification_completed">Flight complete!</string>
     <string name="flight_notification_title_active">Currently in flight</string>
     <string name="flight_notification_title_completed">Flight complete</string>

@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.example.openflight4and.BuildConfig
 import com.example.openflight4and.MainActivity
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.IOException
 import java.util.UUID
 import kotlin.math.ceil
 
@@ -196,7 +198,22 @@ class FlightService : Service() {
         observeFocusLockSettings()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = try {
+        handleStartCommand(intent, startId)
+    } catch (error: IOException) {
+        stopAfterJournalFailure(error)
+        START_NOT_STICKY
+    }
+
+    private fun stopAfterJournalFailure(error: IOException) {
+        Log.e(TAG, "Cannot persist flight journal", error)
+        Toast.makeText(this, R.string.flight_save_failed, Toast.LENGTH_LONG).show()
+        serviceScope.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun handleStartCommand(intent: Intent?, startId: Int): Int {
         if (activeFlight == null) {
             activeStore.readForRecovery(this).getOrElse {
                 stopSelf(startId)
@@ -413,11 +430,13 @@ class FlightService : Service() {
             if (ending.completed && deferredCommands.isEmpty()) delay(5000)
             if (activeFlight?.flightId != flight.flightId) return@launch
             terminalJob = null
-            drainDeferredCommands()
-            if (activeFlight?.finished == true) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+            try {
+                drainDeferredCommands()
+            } catch (error: IOException) {
+                stopAfterJournalFailure(error)
+                return@launch
             }
+            activeFlight?.takeIf { it.finished }?.let(::retryOutstandingCharges)
         }
     }
 
@@ -564,40 +583,55 @@ class FlightService : Service() {
         val clock = flightClock ?: return
         timerJob?.cancel()
         timerJob = serviceScope.launch {
-            var lastNotificationTime = SystemClock.elapsedRealtime()
-            while (isActive) {
-                val jump = _pendingJumpSeconds
-                _pendingJumpSeconds = null
-                if (jump != null) clock.seekTo(jump)
-                val elapsed = clock.elapsedSeconds()
-                val now = SystemClock.elapsedRealtime()
-                if (clock.isComplete(elapsed)) {
-                    beginTerminal(completed = true)
-                    break
-                }
-                val previous = checkNotNull(activeFlight).checkpoint
-                if (jump != null || elapsed != _secondsElapsed || (!_isPaused && now - previous.realtimeMillis >= 1000L)) {
-                    checkpointFlight()
-                }
-                requestTicketChargeIfEligible()
-                if (!_isPaused && !_isInFlightScreenVisible &&
-                    now - lastNotificationTime >= currentNotificationUpdateSeconds * 1000L
-                ) {
-                    refreshOngoingNotification(force = true)
-                    lastNotificationTime = now
-                }
-                delay(if (_isPaused) 200L else clock.sampleIntervalMillis)
+            try {
+                runTimer(clock)
+            } catch (error: IOException) {
+                stopAfterJournalFailure(error)
             }
+        }
+    }
+
+    private suspend fun runTimer(clock: FlightClock) {
+        var lastNotificationTime = SystemClock.elapsedRealtime()
+        while (currentCoroutineContext().isActive) {
+            val jump = _pendingJumpSeconds
+            _pendingJumpSeconds = null
+            if (jump != null) clock.seekTo(jump)
+            val elapsed = clock.elapsedSeconds()
+            val now = SystemClock.elapsedRealtime()
+            if (clock.isComplete(elapsed)) {
+                beginTerminal(completed = true)
+                break
+            }
+            val previous = checkNotNull(activeFlight).checkpoint
+            if (jump != null || elapsed != _secondsElapsed || (!_isPaused && now - previous.realtimeMillis >= 1000L)) {
+                checkpointFlight()
+            }
+            requestTicketChargeIfEligible()
+            if (!_isPaused && !_isInFlightScreenVisible &&
+                now - lastNotificationTime >= currentNotificationUpdateSeconds * 1000L
+            ) {
+                refreshOngoingNotification(force = true)
+                lastNotificationTime = now
+            }
+            delay(if (_isPaused) 200L else clock.sampleIntervalMillis)
         }
     }
 
     private fun retryOutstandingCharges(flight: ActiveFlight) {
         if (terminalJob?.isActive == true) return
-        val content = "${flight.originIata} -> ${flight.destinationIata}"
-        startForeground(NOTIFICATION_ID, createNotification(content, flight.originIata, flight.destinationIata))
+        if (flight.outstandingCharges.isNotEmpty()) {
+            val content = "${flight.originIata} -> ${flight.destinationIata}"
+            startForeground(NOTIFICATION_ID, createNotification(content, flight.originIata, flight.destinationIata))
+        }
         terminalJob = serviceScope.launch {
-            requestTicketChargeIfEligible()
-            ticketChargeJob?.join()
+            // Bound retries when the wallet is empty. The journal survives until the next recovery.
+            for (attempt in 1..2) {
+                if (activeFlight?.outstandingCharges.isNullOrEmpty()) break
+                delay((ticketChargeRetryAtMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                requestTicketChargeIfEligible()
+                ticketChargeJob?.join()
+            }
             if (activeFlight?.finished == true) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
