@@ -94,6 +94,37 @@ class MainScreenViewModelTest {
         assertEquals(20, startedDrafts.single().second)
         assertEquals(4f, startedDrafts.single().first.timeScale)
         assertEquals(MainScreenEvent.NavigateToInFlight, eventDeferred.await())
+
+        repository.currentLocation.value = TestAirports.hnd
+        advanceUntilIdle()
+        val active = viewModel.uiState.value.currentDraft
+        assertEquals("ICN", active.origin.iata)
+        assertEquals("HND", active.destination?.iata)
+        assertEquals(1200, active.distanceKm)
+        assertEquals(115, active.estimatedMinutes)
+        viewModel.prepareNewFlight()
+        assertEquals("HND", viewModel.uiState.value.currentDraft.origin.iata)
+    }
+
+    @Test
+    fun boardingPassWithInvalidatedDestinationReturnsToSelection() = runTest {
+        val repository = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd))
+        val viewModel = MainScreenViewModel(
+            repository,
+            startFlightService = { _, _ -> error("Invalid route started") },
+            estimateFlight = { _, _ -> 1200 to 115 }
+        )
+        advanceUntilIdle()
+        viewModel.updateDestination(TestAirports.hnd)
+        viewModel.requestBoardingPass(ticketBalance = 1)
+        repository.currentLocation.value = TestAirports.hnd
+        advanceUntilIdle()
+        val event = backgroundScope.async(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.events.first()
+        }
+        viewModel.startFlightAfterBoardingPass(1f, 10)
+        advanceUntilIdle()
+        assertEquals(MainScreenEvent.ReselectDestination, event.await())
     }
 
     @Test

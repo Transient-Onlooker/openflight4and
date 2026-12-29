@@ -43,6 +43,7 @@ sealed interface MainScreenEvent {
     data class ShowToast(val message: String) : MainScreenEvent
     data class ShowTicketInsufficientDialog(val message: String) : MainScreenEvent
     data object NavigateToBoardingPass : MainScreenEvent
+    data object ReselectDestination : MainScreenEvent
     data object NavigateToInFlight : MainScreenEvent
 }
 
@@ -293,7 +294,12 @@ class MainScreenViewModel(
                 return@launch
             }
 
-            val draftToStart = _uiState.value.currentDraft.copy(timeScale = sandboxTimeScale)
+            val draft = _uiState.value.currentDraft
+            if (draft.destination == null || draft.destination.iata == draft.origin.iata) {
+                _events.emit(MainScreenEvent.ReselectDestination)
+                return@launch
+            }
+            val draftToStart = draft.copy(timeScale = sandboxTimeScale)
             restoredLaunchOriginIata = draftToStart.origin.iata
             _uiState.update { it.copy(currentDraft = draftToStart) }
             startFlightService(draftToStart, notificationUpdateSeconds)
