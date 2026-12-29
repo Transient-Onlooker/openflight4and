@@ -181,13 +181,20 @@ class MainScreenViewModelTest {
                 )
             )
         }
-        val viewModel = MainScreenViewModel(repository, startFlightService = { _, _ -> })
+        val viewModel = MainScreenViewModel(
+            repository,
+            startFlightService = { _, _ -> },
+            estimateFlight = { origin, _ -> if (origin.iata == "HND") 8810 to 620 else 9630 to 680 }
+        )
 
         advanceUntilIdle()
+        viewModel.updateDestination(TestAirports.lax)
         repository.airports.value = AirportLoadState.Loaded(listOf(TestAirports.icn, TestAirports.hnd))
         advanceUntilIdle()
 
         assertEquals("HND", viewModel.uiState.value.currentDraft.origin.iata)
+        assertEquals(8810, viewModel.uiState.value.currentDraft.distanceKm)
+        assertEquals(620, viewModel.uiState.value.currentDraft.estimatedMinutes)
         assertEquals(listOf(TestAirports.icn, TestAirports.hnd), viewModel.uiState.value.allAirports)
     }
 
@@ -231,6 +238,8 @@ class MainScreenViewModelTest {
         advanceUntilIdle()
 
         assertTrue(handling.await())
+        repository.currentLocation.value = TestAirports.icn
+        advanceUntilIdle()
         assertEquals("HND", viewModel.uiState.value.currentDraft.origin.iata)
         assertEquals("ICN", viewModel.uiState.value.currentDraft.destination?.iata)
         assertEquals(115, viewModel.uiState.value.currentDraft.estimatedMinutes)

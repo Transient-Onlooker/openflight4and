@@ -94,14 +94,17 @@ class MainScreenViewModel(
                 val airports = (airportLoadState as? AirportLoadState.Loaded)?.airports.orEmpty()
                 val defaultOrigin = resolveDefaultOrigin(currentLocation, recentSessions, airports)
                 _uiState.update { state ->
+                    val draft = state.currentDraft
+                    val destination = draft.destination
                     val updatedDraft = when {
-                        currentLocation != null && state.currentDraft.origin.iata != currentLocation.iata ->
-                            state.currentDraft.copy(origin = currentLocation)
-                        currentLocation == null &&
-                            restoredLaunchOriginIata != state.currentDraft.origin.iata &&
-                            state.currentDraft.origin != defaultOrigin ->
-                            state.currentDraft.copy(origin = defaultOrigin)
-                        else -> state.currentDraft
+                        restoredLaunchOriginIata == draft.origin.iata || draft.origin == defaultOrigin -> draft
+                        destination == null -> draft.copy(origin = defaultOrigin)
+                        destination.iata == defaultOrigin.iata ->
+                            draft.copy(origin = defaultOrigin, destination = null, distanceKm = 0, estimatedMinutes = 0)
+                        else -> {
+                            val (distance, duration) = estimateFlight(defaultOrigin, destination)
+                            draft.copy(origin = defaultOrigin, distanceKm = distance, estimatedMinutes = duration)
+                        }
                     }
 
                     state.copy(
@@ -291,6 +294,7 @@ class MainScreenViewModel(
             }
 
             val draftToStart = _uiState.value.currentDraft.copy(timeScale = sandboxTimeScale)
+            restoredLaunchOriginIata = draftToStart.origin.iata
             _uiState.update { it.copy(currentDraft = draftToStart) }
             startFlightService(draftToStart, notificationUpdateSeconds)
             _events.emit(MainScreenEvent.NavigateToInFlight)

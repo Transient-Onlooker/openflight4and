@@ -243,6 +243,32 @@ class AppRepositoryInstrumentedTest {
     }
 
     @Test
+    fun guestRedeemCompletingAfterSignInIsSavedOnlyToGuestWallet() = runBlocking {
+        store.edit { it[AppPreferenceKeys.walletBalance("signed_out_local")] = 3 }
+        val responseStarted = CompletableDeferred<Unit>()
+        val releaseResponse = CompletableDeferred<Unit>()
+        redeemResponse = {
+            responseStarted.complete(Unit)
+            releaseResponse.await()
+            """{"ok":true,"rewardAmount":10,"ticketCount":10}"""
+        }
+
+        withTimeout(5_000) {
+            val redeem = async(testDispatcher) { tickets.redeemCode("test_code") }
+            responseStarted.await()
+            linkAccount("A")
+            authenticatedUid = "A"
+            releaseResponse.complete(Unit)
+            assertTrue(redeem.await() is RedeemCodeResult.Success)
+        }
+
+        assertEquals(0, tickets.flightTickets.first())
+        signOutFromStore()
+        assertEquals(13, tickets.flightTickets.first())
+        assertEquals(13, tickets.ticketHistory.first().first().balanceAfter)
+    }
+
+    @Test
     fun signedOutWalletAllowsOneCheckInAndOneSpend() = runBlocking {
         assertFalse(tickets.canStartFlight().success)
         assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
@@ -508,6 +534,49 @@ class AppRepositoryInstrumentedTest {
         postEvent = { _, _ -> """{"ok":true,"ticketCount":2}""" }
         tickets.syncPendingTicketEvents()
         assertEquals(2, tickets.flightTickets.first())
+        assertNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+    }
+
+    @Test
+    fun failedPendingEventSyncPersistsServerBalanceAndRetryReconcilesIt() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "A"
+        val pendingEvent =
+            """{"clientEventId":"pending-A","eventCode":"D","delta":1,"title":"","detail":"","createdAt":0,"ownerUid":"A"}"""
+        store.edit {
+            it[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = "[$pendingEvent]"
+        }
+        var eventAttempts = 0
+        postEvent = { _, _ ->
+            eventAttempts++
+            if (eventAttempts == 1) throw IOException("Event response lost")
+            """{"ok":true,"ticketCount":5}"""
+        }
+
+        assertEquals(4, tickets.mergeLocalTicketsWithAccount("A", 4))
+        assertEquals(4, tickets.flightTickets.first())
+        assertTrue(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS].orEmpty().contains("pending-A"))
+
+        tickets.syncPendingTicketEvents()
+        assertEquals(5, tickets.flightTickets.first())
+        assertNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+        assertEquals(2, eventAttempts)
+    }
+
+    @Test
+    fun missingWalletDoesNotSpendPendingDebitAgainWhileOffline() = runBlocking {
+        linkAccount("A")
+        authenticatedUid = "A"
+        store.edit {
+            it[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] =
+                """[{"clientEventId":"use-A","eventCode":"A","delta":-1,"title":"","detail":"","createdAt":0,"ownerUid":"A"}]"""
+        }
+        postEvent = { _, _ -> throw IOException("offline") }
+        assertEquals(0, tickets.mergeLocalTicketsWithAccount("A", 1))
+        assertFalse(tickets.canStartFlight().success)
+        postEvent = { _, _ -> """{"ok":true,"ticketCount":1}""" }
+        tickets.syncPendingTicketEvents()
+        assertEquals(1, tickets.flightTickets.first())
         assertNull(store.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
     }
 

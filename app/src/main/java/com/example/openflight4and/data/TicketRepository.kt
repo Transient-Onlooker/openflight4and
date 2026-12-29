@@ -207,7 +207,7 @@ internal class TicketRepository(
             val codeKey = normalized.uppercase()
             var applied = false
             preferencesStore.edit { preferences ->
-                if (preferences.walletOwner() != requestOwner) return@edit
+                if (requestUid != null && preferences.walletOwner() != requestOwner) return@edit
                 val balanceKey = AppPreferenceKeys.walletBalance(requestOwner)
                 val historyKey = AppPreferenceKeys.walletHistory(requestOwner)
                 val redeemedCodesKey = AppPreferenceKeys.walletRedeemedCodes(requestOwner)
@@ -443,10 +443,20 @@ internal class TicketRepository(
         val pending = decodePendingEvents(snapshot[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
             .filter { it.ownerUid == ownerUid }
         if (pending.isNotEmpty()) {
+            val balanceKey = AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))
+            if (snapshot[balanceKey] == null) {
+                preferencesStore.edit { preferences ->
+                    if (preferences.linkedAccountUid() == ownerUid && preferences[balanceKey] == null) {
+                        // Reserve unconfirmed spends without granting unconfirmed rewards.
+                        val reserved = pending.sumOf { it.delta.coerceAtMost(0) }
+                        preferences[balanceKey] = (serverTicketCount + reserved).coerceAtLeast(0)
+                    }
+                }
+            }
             syncPendingTicketEventsLocked()
             val afterSync = preferencesStore.data.first()
             return@withLock if (afterSync.linkedAccountUid() == ownerUid) {
-                afterSync[AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))] ?: serverTicketCount
+                afterSync[balanceKey] ?: serverTicketCount
             } else serverTicketCount
         }
         val localTicketCount = snapshot[AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))]
