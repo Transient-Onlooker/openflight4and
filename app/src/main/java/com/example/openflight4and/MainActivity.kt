@@ -78,7 +78,7 @@ class MainActivity : AppCompatActivity() {
         if (FlightService.getServiceInstance() != null) return
         val journal = ActiveFlightStore(this).readForRecovery(this).getOrNull()
         if (journal != null && (!journal.flight.finished || journal.deferred.isNotEmpty() ||
-                journal.flight.outstandingCharges.isNotEmpty())) {
+                journal.flight.pendingCharges.isNotEmpty())) {
             ContextCompat.startForegroundService(
                 this, Intent(this, FlightService::class.java).setAction(FlightService.ACTION_RECOVER)
             )

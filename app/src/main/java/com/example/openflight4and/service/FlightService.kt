@@ -49,7 +49,7 @@ class FlightService : Service() {
         val flightTimeDisplayMode: Flow<String>
         suspend fun saveSession(session: com.example.openflight4and.model.FlightSession)
         suspend fun clearEmergencyUnlockActive()
-        suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult
+        suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String): TicketSpendResult
         suspend fun syncPendingTicketEvents()
         suspend fun saveDestinationAsCurrentLocation(destinationIata: String)
     }
@@ -185,8 +185,8 @@ class FlightService : Service() {
                     override val flightTimeDisplayMode = appRepository.flightTimeDisplayMode
                     override suspend fun saveSession(session: FlightSession) = appRepository.saveSession(session)
                     override suspend fun clearEmergencyUnlockActive() = appRepository.clearEmergencyUnlockActive()
-                    override suspend fun consumeTicketForLongFlightLocally(flightId: String) =
-                        appRepository.consumeTicketForLongFlightLocally(flightId)
+                    override suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String) =
+                        appRepository.consumeTicketForLongFlightLocally(flightId, walletOwner)
                     override suspend fun syncPendingTicketEvents() = appRepository.syncPendingTicketEvents()
                     override suspend fun saveDestinationAsCurrentLocation(destinationIata: String) =
                         appRepository.saveDestinationAsCurrentLocation(destinationIata)
@@ -231,7 +231,7 @@ class FlightService : Service() {
         val current = activeFlight
         if (intent == null || intent.action == ACTION_RECOVER) {
             if (current != null && !current.finished) return START_STICKY
-            if (current != null && current.outstandingCharges.isNotEmpty()) {
+            if (current != null && current.pendingCharges.isNotEmpty()) {
                 retryOutstandingCharges(current)
                 return START_STICKY
             }
@@ -272,6 +272,7 @@ class FlightService : Service() {
             restoreFlight(start.copy(
                 startedAtMillis = System.currentTimeMillis(),
                 checkpoint = FlightCheckpoint(bootCount, SystemClock.elapsedRealtime()),
+                pendingCharges = activeFlight?.pendingCharges.orEmpty(),
                 outstandingCharges = activeFlight?.outstandingCharges.orEmpty()
             ), recovering = false)
         } else if (command.action == ACTION_STOP) {
@@ -307,6 +308,7 @@ class FlightService : Service() {
         val speed = intent.getFloatExtra("time_scale", 1f).takeIf { it.isFinite() } ?: 1f
         return ActiveFlight(
             flightId = intent.getStringExtra("flight_id")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+            walletOwner = intent.getStringExtra("wallet_owner"),
             durationMinutes = duration,
             originIata = intent.getStringExtra("origin_iata") ?: "N/A",
             destinationIata = intent.getStringExtra("destination_iata") ?: "N/A",
@@ -370,10 +372,10 @@ class FlightService : Service() {
     }
 
     private fun withChargeObligation(flight: ActiveFlight): ActiveFlight =
-        if (!flight.ticketCharged && (flight.chargePending ||
+        if (flight.walletOwner != null && !flight.ticketCharged && (flight.chargePending ||
             (flight.durationMinutes >= 10 && flight.checkpoint.progressMillis >= 600_000))
         ) {
-            flight.copy(chargePending = true, outstandingCharges = flight.outstandingCharges + flight.flightId)
+            flight.copy(chargePending = true, pendingCharges = flight.pendingCharges + (flight.flightId to flight.walletOwner))
         } else flight
 
     private fun checkpointFlight(ending: FlightEnding? = null) {
@@ -620,14 +622,14 @@ class FlightService : Service() {
 
     private fun retryOutstandingCharges(flight: ActiveFlight) {
         if (terminalJob?.isActive == true) return
-        if (flight.outstandingCharges.isNotEmpty()) {
+        if (flight.pendingCharges.isNotEmpty()) {
             val content = "${flight.originIata} -> ${flight.destinationIata}"
             startForeground(NOTIFICATION_ID, createNotification(content, flight.originIata, flight.destinationIata))
         }
         terminalJob = serviceScope.launch {
             // Bound retries when the wallet is empty. The journal survives until the next recovery.
             for (attempt in 1..2) {
-                if (activeFlight?.outstandingCharges.isNullOrEmpty()) break
+                if (activeFlight?.pendingCharges.isNullOrEmpty()) break
                 delay((ticketChargeRetryAtMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
                 requestTicketChargeIfEligible()
                 ticketChargeJob?.join()
@@ -641,14 +643,14 @@ class FlightService : Service() {
 
     private fun requestTicketChargeIfEligible() {
         val flight = activeFlight ?: return
-        if (flight.outstandingCharges.isEmpty() || ticketChargeJob?.isActive == true ||
+        if (flight.pendingCharges.isEmpty() || ticketChargeJob?.isActive == true ||
             SystemClock.elapsedRealtime() < ticketChargeRetryAtMillis
         ) return
         ticketChargeJob = serviceScope.launch {
-            for (id in flight.outstandingCharges) {
+            for ((id, owner) in flight.pendingCharges) {
                 try {
                     val result = withContext(Dispatchers.IO) {
-                        repository.consumeTicketForLongFlightLocally(id)
+                        repository.consumeTicketForLongFlightLocally(id, owner)
                     }
                     if (instance !== this@FlightService) return@launch
                     if (!result.success) {
@@ -659,7 +661,7 @@ class FlightService : Service() {
                     val latest = checkNotNull(activeFlight)
                     val charged = latest.flightId == id
                     persist(latest.copy(
-                        outstandingCharges = latest.outstandingCharges - id,
+                        pendingCharges = latest.pendingCharges - id,
                         chargePending = latest.chargePending && !charged,
                         ticketCharged = latest.ticketCharged || charged
                     ))

@@ -3,6 +3,7 @@ package com.example.openflight4and.ui
 import com.example.openflight4and.FakeAppRepository
 import com.example.openflight4and.MainDispatcherRule
 import com.example.openflight4and.TestAirports
+import com.example.openflight4and.data.AppRepositoryDataSource
 import com.example.openflight4and.data.TicketSpendResult
 import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.data.UpdateRequirement
@@ -10,6 +11,7 @@ import com.example.openflight4and.data.VersionStatus
 import com.example.openflight4and.model.FlightDraft
 import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.InFlightLaunchRequest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -72,7 +74,7 @@ class MainScreenViewModelTest {
     @Test
     fun startFlightAfterBoardingPass_whenValid_startsServiceAndNavigates() = runTest {
         val repository = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd))
-        repository.nextStartFlightResult = TicketSpendResult(success = true, spent = 0)
+        repository.nextStartFlightResult = TicketSpendResult(success = true, spent = 0, walletOwner = "uid_A")
         val startedDrafts = mutableListOf<Pair<FlightDraft, Int>>()
         val viewModel = MainScreenViewModel(
             repository = repository,
@@ -94,9 +96,71 @@ class MainScreenViewModelTest {
         assertEquals(20, startedDrafts.single().second)
         assertEquals(4f, startedDrafts.single().first.timeScale)
         val flightId = startedDrafts.single().first.flightId
+        assertEquals("uid_A", startedDrafts.single().first.walletOwner)
         assertEquals(flightId, java.util.UUID.fromString(requireNotNull(flightId)).toString())
         assertEquals(flightId, viewModel.uiState.value.currentDraft.flightId)
         assertEquals(MainScreenEvent.NavigateToInFlight, eventDeferred.await())
+
+        repository.currentLocation.value = TestAirports.hnd
+        advanceUntilIdle()
+        val active = viewModel.uiState.value.currentDraft
+        assertEquals("ICN", active.origin.iata)
+        assertEquals("HND", active.destination?.iata)
+        assertEquals(1200, active.distanceKm)
+        assertEquals(115, active.estimatedMinutes)
+        viewModel.prepareNewFlight()
+        assertEquals("HND", viewModel.uiState.value.currentDraft.origin.iata)
+    }
+
+    @Test
+    fun boardingPassWithInvalidatedDestinationReturnsToSelection() = runTest {
+        val repository = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd))
+        val viewModel = MainScreenViewModel(
+            repository,
+            startFlightService = { _, _ -> error("Invalid route started") },
+            estimateFlight = { _, _ -> 1200 to 115 }
+        )
+        advanceUntilIdle()
+        viewModel.updateDestination(TestAirports.hnd)
+        viewModel.requestBoardingPass(ticketBalance = 1)
+        repository.currentLocation.value = TestAirports.hnd
+        repository.nextStartFlightResult = TicketSpendResult(success = false, spent = 0)
+        advanceUntilIdle()
+        val event = backgroundScope.async(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.events.first()
+        }
+        viewModel.startFlightAfterBoardingPass(1f, 10)
+        advanceUntilIdle()
+        assertEquals(MainScreenEvent.ReselectDestination, event.await())
+    }
+
+    @Test
+    fun changedOriginDuringTicketCheckRequiresRouteReselection() = runTest {
+        val fake = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd, TestAirports.lax))
+        val allowStart = CompletableDeferred<TicketSpendResult>()
+        val repository = object : AppRepositoryDataSource by fake {
+            override suspend fun canStartFlight(estimatedMinutes: Int): TicketSpendResult {
+                assertEquals(115, estimatedMinutes)
+                return allowStart.await()
+            }
+        }
+        val viewModel = MainScreenViewModel(
+            repository,
+            startFlightService = { _, _ -> error("Unchecked route started") },
+            estimateFlight = { origin, _ -> if (origin.iata == "ICN") 1200 to 115 else 900 to 90 }
+        )
+        advanceUntilIdle()
+        val event = backgroundScope.async(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.events.first()
+        }
+        viewModel.updateDestination(TestAirports.lax)
+        viewModel.startFlightAfterBoardingPass(1f, 10)
+        runCurrent()
+        fake.currentLocation.value = TestAirports.hnd
+        runCurrent()
+        allowStart.complete(TicketSpendResult(success = true, spent = 0))
+        advanceUntilIdle()
+        assertEquals(MainScreenEvent.ReselectDestination, event.await())
     }
 
     @Test
@@ -184,14 +248,35 @@ class MainScreenViewModelTest {
                 )
             )
         }
-        val viewModel = MainScreenViewModel(repository, startFlightService = { _, _ -> })
+        val viewModel = MainScreenViewModel(
+            repository,
+            startFlightService = { _, _ -> },
+            estimateFlight = { origin, _ -> if (origin.iata == "HND") 8810 to 620 else 9630 to 680 }
+        )
 
         advanceUntilIdle()
+        viewModel.updateDestination(TestAirports.lax)
         repository.airports.value = AirportLoadState.Loaded(listOf(TestAirports.icn, TestAirports.hnd))
         advanceUntilIdle()
 
         assertEquals("HND", viewModel.uiState.value.currentDraft.origin.iata)
+        assertEquals(8810, viewModel.uiState.value.currentDraft.distanceKm)
+        assertEquals(620, viewModel.uiState.value.currentDraft.estimatedMinutes)
         assertEquals(listOf(TestAirports.icn, TestAirports.hnd), viewModel.uiState.value.allAirports)
+    }
+
+    @Test
+    fun airportLoadCompletionReplacesBootstrapOriginWithLoadedAirportMetadata() = runTest {
+        val repository = FakeAppRepository().apply {
+            airports.value = AirportLoadState.Loading
+        }
+        val viewModel = MainScreenViewModel(repository, startFlightService = { _, _ -> })
+
+        assertEquals("ICN", viewModel.uiState.value.currentDraft.origin.iata)
+        repository.airports.value = AirportLoadState.Loaded(listOf(TestAirports.icn))
+        advanceUntilIdle()
+
+        assertEquals(TestAirports.icn, viewModel.uiState.value.currentDraft.origin)
     }
 
     @Test
@@ -202,13 +287,15 @@ class MainScreenViewModelTest {
         val viewModel = MainScreenViewModel(
             repository = repository,
             startFlightService = { _, _ -> },
-            estimateFlight = { _, _ -> 1200 to 115 },
+            estimateFlight = { origin, destination ->
+                if (origin.iata == "HND" && destination.iata == "ICN") 6543 to 520 else 1200 to 115
+            },
             isFlightServiceRunning = { true }
         )
 
         val handling = backgroundScope.async {
             viewModel.handleInflightLaunchRequest(
-                InFlightLaunchRequest("ICN", "HND", 115)
+                InFlightLaunchRequest("HND", "ICN", 115)
             )
         }
         runCurrent()
@@ -218,9 +305,12 @@ class MainScreenViewModelTest {
         advanceUntilIdle()
 
         assertTrue(handling.await())
-        assertEquals("ICN", viewModel.uiState.value.currentDraft.origin.iata)
-        assertEquals("HND", viewModel.uiState.value.currentDraft.destination?.iata)
+        repository.currentLocation.value = TestAirports.icn
+        advanceUntilIdle()
+        assertEquals("HND", viewModel.uiState.value.currentDraft.origin.iata)
+        assertEquals("ICN", viewModel.uiState.value.currentDraft.destination?.iata)
         assertEquals(115, viewModel.uiState.value.currentDraft.estimatedMinutes)
+        assertEquals(6543, viewModel.uiState.value.currentDraft.distanceKm)
     }
 
     @Test

@@ -33,6 +33,9 @@ internal data class ActiveFlight(
     val ticketCharged: Boolean = false,
     val terminal: FlightEnding? = null,
     val finished: Boolean = false,
+    val walletOwner: String? = null,
+    val pendingCharges: Map<String, String> = emptyMap(),
+    // Pre-integration journals have no owner. Never bill the current account for those IDs.
     val outstandingCharges: Set<String> = emptySet()
 )
 

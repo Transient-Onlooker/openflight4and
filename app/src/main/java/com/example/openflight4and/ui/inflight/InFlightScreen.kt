@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.location.Location
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -52,6 +53,7 @@ import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.maps.android.compose.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -689,21 +691,24 @@ fun InFlightScreen(
         }
     }
 
-    LaunchedEffect(secondsElapsed, totalSeconds, ticketCharged) {
+    LaunchedEffect(secondsElapsed, totalSeconds, ticketCharged, sessionFlightId, draft.walletOwner) {
         if (hasServiceRuntimeState || totalSeconds < 600 || ticketCharged || secondsElapsed < 600) {
             return@LaunchedEffect
         }
 
-        val spendResult = repository.consumeTicketForLongFlight(sessionFlightId)
-        if (spendResult.success) {
-            if (hasServiceRuntimeState) {
-                FlightService.markTicketCharged()
-            } else {
-                fallbackTicketCharged = true
-            }
+        val owner = draft.walletOwner ?: return@LaunchedEffect
+        if (draft.flightId != sessionFlightId) return@LaunchedEffect
+        try {
+            val spendResult = repository.consumeTicketForLongFlightLocally(sessionFlightId, owner)
+            if (spendResult.success) fallbackTicketCharged = true
             if (spendResult.spent > 0) {
                 Toast.makeText(context, context.getString(R.string.ticket_deducted_after_ten_minutes), Toast.LENGTH_SHORT).show()
+                repository.syncPendingTicketEvents()
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("InFlightScreen", "Flight ticket update pending", error)
         }
     }
 

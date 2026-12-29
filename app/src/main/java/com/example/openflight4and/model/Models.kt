@@ -67,6 +67,7 @@ data class FlightDraft(
     val focusCategory: String? = null,
     val status: String = "Scheduled",
     val timeScale: Float = 1f,
+    val walletOwner: String? = null,
     val flightId: String? = null
 )
 

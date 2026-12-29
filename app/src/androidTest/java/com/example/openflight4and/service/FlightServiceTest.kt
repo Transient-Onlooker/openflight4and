@@ -2,14 +2,22 @@ package com.example.openflight4and.service
 
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.openflight4and.data.TicketSpendResult
+import com.example.openflight4and.data.AppPreferenceKeys
+import com.example.openflight4and.data.TicketRepository
 import com.example.openflight4and.data.FlightSoundSettings
 import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.model.FocusLockAllowedAppEntry
 import com.example.openflight4and.model.FlightTimeDisplayMode
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -20,6 +28,8 @@ import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
@@ -27,6 +37,7 @@ class FlightServiceTest {
     private val testRepository = TestRepository()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val store = ActiveFlightStore(context, "active-flight-test.json")
+    @get:Rule val storageDirectory = TemporaryFolder(context.cacheDir)
 
     @Before
     fun installIsolatedRepository() {
@@ -78,7 +89,7 @@ class FlightServiceTest {
             clearCount++
         }
         override suspend fun syncPendingTicketEvents() = Unit
-        override suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult = synchronized(chargedFlights) {
+        override suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String): TicketSpendResult = synchronized(chargedFlights) {
             if (failNextCharge) {
                 failNextCharge = false
                 throw java.io.IOException("temporary charge failure")
@@ -128,6 +139,7 @@ class FlightServiceTest {
         val flightId = "r05-headless-charge-flight"
         val startIntent = Intent(context, FlightService::class.java)
             .putExtra("duration_minutes", 20)
+            .putExtra("wallet_owner", "uid_A")
             .putExtra("flight_id", flightId)
         try {
             ContextCompat.startForegroundService(context, startIntent)
@@ -156,6 +168,7 @@ class FlightServiceTest {
                 context,
                 Intent(context, FlightService::class.java)
                     .putExtra("duration_minutes", 10)
+                    .putExtra("wallet_owner", "uid_A")
                     .putExtra("flight_id", flightId)
             )
             withTimeout(10_000) {
@@ -238,6 +251,7 @@ class FlightServiceTest {
     }
 
     private fun savedFlight(checkpoint: FlightCheckpoint, terminal: FlightEnding? = null) = ActiveFlight(
+        walletOwner = "uid_A",
         flightId = "durable-flight",
         durationMinutes = 20,
         originIata = "ICN",
@@ -277,13 +291,88 @@ class FlightServiceTest {
     }
 
     @Test
+    fun recoveryAfterAccountSwitchDebitsOnlyTheDepartureWalletOnce() = runBlocking {
+        val storeJob = SupervisorJob()
+        val preferences = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + storeJob)) {
+            storageDirectory.root.resolve("recovery.preferences_pb")
+        }
+        val tickets = TicketRepository(context, { null }, { _, error -> throw error }, preferences)
+        val walletA = AppPreferenceKeys.walletBalance("uid_A")
+        val walletB = AppPreferenceKeys.walletBalance("uid_B")
+        FlightService.repositoryFactoryForTests = {
+            object : FlightService.Repository by testRepository {
+                override suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String) =
+                    tickets.consumeTicketForLongFlightLocally(flightId, walletOwner)
+            }
+        }
+        try {
+            preferences.edit {
+                it[AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID] = "A"
+                it[AppPreferenceKeys.KEY_ACCOUNT_USER_CODE] = "code-A"
+                it[walletA] = 2
+                it[walletB] = 5
+            }
+            val owner = checkNotNull(tickets.canStartFlight().walletOwner)
+            val id = "account-switch-recovery"
+            ContextCompat.startForegroundService(context, Intent(context, FlightService::class.java)
+                .putExtra("duration_minutes", 20).putExtra("flight_id", id).putExtra("wallet_owner", owner))
+            withTimeout(10_000) { FlightService.runtimeState.first { it.isRunning && it.flightId == id } }
+            destroyService()
+            preferences.edit {
+                it[AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID] = "B"
+                it[AppPreferenceKeys.KEY_ACCOUNT_USER_CODE] = "code-B"
+            }
+            val saved = checkNotNull(store.load())
+            assertEquals("uid_A", saved.walletOwner)
+            val due = saved.copy(checkpoint = saved.checkpoint.copy(progressMillis = 600_000.0))
+            repeat(2) {
+                // Replay the same checkpoint, including a crash before journal acknowledgement.
+                store.save(due)
+                startRecovery()
+                withTimeout(10_000) {
+                    FlightService.runtimeState.first { it.isRunning && it.flightId == id && it.ticketCharged }
+                }
+                destroyService()
+            }
+            val snapshot = preferences.data.first()
+            assertEquals(1, snapshot[walletA])
+            assertEquals(5, snapshot[walletB])
+            assertEquals(5, tickets.flightTickets.first())
+            val events = checkNotNull(snapshot[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
+            assertTrue(events.contains("\"ownerUid\":\"A\""))
+            assertFalse(events.contains("\"ownerUid\":\"B\""))
+        } finally {
+            storeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun queuedFlightRetainsPriorWalletForUnpaidCharge() = runBlocking {
+        val checkpoint = FlightCheckpoint(ActiveFlightStore.bootCount(context), android.os.SystemClock.elapsedRealtime())
+        val previous = savedFlight(checkpoint, FlightEnding(false, 1000L)).copy(
+            finished = true, chargePending = true, pendingCharges = mapOf("durable-flight" to "uid_A")
+        )
+        val next = savedFlight(checkpoint).copy(flightId = "next-B", walletOwner = "uid_B")
+        store.save(previous, listOf(DeferredFlightCommand(start = next)))
+        testRepository.balance = 0
+        startRecovery()
+        withTimeout(10_000) { FlightService.runtimeState.first { it.isRunning && it.flightId == "next-B" } }
+        FlightService.jumpToElapsedSeconds(600)
+        withTimeout(10_000) { FlightService.runtimeState.first { it.secondsElapsed >= 600 } }
+        destroyService()
+        val recovered = checkNotNull(store.load())
+        assertEquals("uid_B", recovered.walletOwner)
+        assertEquals(mapOf("durable-flight" to "uid_A", "next-B" to "uid_B"), recovered.pendingCharges)
+    }
+
+    @Test
     fun rebootRecoveryPausesAtLastCheckpointAndKeepsPendingCharge() = runBlocking {
         val now = android.os.SystemClock.elapsedRealtime()
         val boot = ActiveFlightStore.bootCount(context)
         store.save(savedFlight(FlightCheckpoint(boot + 1, now, 600_000.0, 600_000L))
             .copy(chargePending = true))
         // The debit completed, but the service died before acknowledging it in the journal.
-        testRepository.consumeTicketForLongFlightLocally("durable-flight")
+        testRepository.consumeTicketForLongFlightLocally("durable-flight", "uid_A")
         startRecovery()
         val state = withTimeout(10_000) {
             FlightService.runtimeState.first { it.isRunning && it.flightId == "durable-flight" && it.ticketCharged }
@@ -383,14 +472,14 @@ class FlightServiceTest {
         )
         testRepository.failNextCharge = true
         store.save(savedFlight(checkpoint, FlightEnding(false, 601_000L)).copy(
-            finished = true, chargePending = true, outstandingCharges = setOf("durable-flight")
+            finished = true, chargePending = true, pendingCharges = mapOf("durable-flight" to "uid_A")
         ))
         startRecovery()
         withTimeout(10_000) {
             while (store.load()?.ticketCharged != true || FlightService.getServiceInstance() != null) delay(25)
         }
         assertEquals(2, testRepository.balance)
-        assertTrue(checkNotNull(store.load()).outstandingCharges.isEmpty())
+        assertTrue(checkNotNull(store.load()).pendingCharges.isEmpty())
         assertTrue(testRepository.sessions.isEmpty())
     }
 
@@ -406,13 +495,13 @@ class FlightServiceTest {
         withTimeout(10_000) {
             while (store.load()?.finished != true || FlightService.getServiceInstance() != null) delay(25)
         }
-        assertEquals(setOf("durable-flight"), checkNotNull(store.load()).outstandingCharges)
+        assertEquals(mapOf("durable-flight" to "uid_A"), checkNotNull(store.load()).pendingCharges)
         assertFalse(testRepository.sessions.getValue("durable-flight").isCompleted)
         assertTrue(testRepository.destination == null)
         testRepository.balance = 1
         startRecovery()
         withTimeout(10_000) {
-            while (store.load()?.outstandingCharges?.isEmpty() != true) delay(25)
+            while (store.load()?.pendingCharges?.isEmpty() != true) delay(25)
         }
         assertEquals(0, testRepository.balance)
         assertEquals(1, testRepository.clearCount)

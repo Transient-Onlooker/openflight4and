@@ -30,16 +30,21 @@ internal class TicketRepository(
 
     companion object {
         private val syncLock = Mutex()
+        private const val SIGNED_OUT_WALLET = "signed_out_local"
     }
 
     val flightTickets: Flow<Int> = preferencesStore.data.map { preferences ->
-        preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
+        preferences[AppPreferenceKeys.walletBalance(preferences.walletOwner())]
+            ?: 0
     }
     val hasCheckedInToday: Flow<Boolean> = preferencesStore.data.map { preferences ->
         preferences[AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE] == LocalDate.now().toString()
     }
     val ticketHistory: Flow<List<FlightTicketHistoryEntry>> = preferencesStore.data.map { preferences ->
-        decodeTicketHistory(preferences[AppPreferenceKeys.KEY_TICKET_HISTORY]).sortedByDescending { it.timestamp }
+        val owner = preferences.walletOwner()
+        decodeTicketHistory(
+            preferences[AppPreferenceKeys.walletHistory(owner)]
+        ).sortedByDescending { it.timestamp }
     }
 
     suspend fun claimDailyCheckIn(): DailyCheckInResult {
@@ -47,17 +52,20 @@ internal class TicketRepository(
         val today = LocalDate.now().toString()
 
         preferencesStore.edit { preferences ->
+            val owner = preferences.walletOwner()
+            val balanceKey = AppPreferenceKeys.walletBalance(owner)
+            val historyKey = AppPreferenceKeys.walletHistory(owner)
             if (preferences[AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE] == today) {
                 result = DailyCheckInResult.Error(context.getString(R.string.repo_daily_check_in_already_done))
                 return@edit
             }
 
-            val currentBalance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
+            val currentBalance = preferences[balanceKey] ?: 0
             val updatedBalance = currentBalance + 1
-            preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = updatedBalance
+            preferences[balanceKey] = updatedBalance
             preferences[AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE] = today
-            preferences[AppPreferenceKeys.KEY_TICKET_HISTORY] = appendHistoryEntry(
-                preferences[AppPreferenceKeys.KEY_TICKET_HISTORY],
+            preferences[historyKey] = appendHistoryEntry(
+                preferences[historyKey],
                 FlightTicketHistoryEntry(
                     amount = 1,
                     balanceAfter = updatedBalance,
@@ -78,9 +86,11 @@ internal class TicketRepository(
     }
 
     suspend fun canStartFlight(): TicketSpendResult {
-        val balance = flightTickets.first()
+        val snapshot = preferencesStore.data.first()
+        val owner = snapshot.walletOwner()
+        val balance = snapshot[AppPreferenceKeys.walletBalance(owner)] ?: 0
         return if (balance > 0) {
-            TicketSpendResult(success = true, spent = 0)
+            TicketSpendResult(success = true, spent = 0, walletOwner = owner)
         } else {
             TicketSpendResult(
                 success = false,
@@ -102,7 +112,15 @@ internal class TicketRepository(
     }
 
     suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult {
+        val owner = preferencesStore.data.first().walletOwner()
+        return consumeTicketForLongFlightLocally(flightId, owner)
+    }
+
+    suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String): TicketSpendResult {
         require(flightId.isNotBlank()) { "flightId must not be blank" }
+        require(walletOwner == SIGNED_OUT_WALLET || walletOwner.startsWith("uid_") && walletOwner.length > 4) {
+            "walletOwner must be signed_out_local or a uid_* wallet key"
+        }
         var result = TicketSpendResult(success = false, spent = 0, message = context.getString(R.string.repo_ticket_insufficient))
 
         preferencesStore.edit { preferences ->
@@ -116,10 +134,12 @@ internal class TicketRepository(
                 return@edit
             }
             if (flightId in chargedFlightIds) {
-                result = TicketSpendResult(success = true, spent = 0)
+                result = TicketSpendResult(success = true, spent = 0, walletOwner = walletOwner)
                 return@edit
             }
-            val currentBalance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
+            val balanceKey = AppPreferenceKeys.walletBalance(walletOwner)
+            val historyKey = AppPreferenceKeys.walletHistory(walletOwner)
+            val currentBalance = preferences[balanceKey] ?: 0
             if (currentBalance <= 0) {
                 result = TicketSpendResult(
                     success = false,
@@ -130,10 +150,10 @@ internal class TicketRepository(
             }
 
             val updatedBalance = currentBalance - 1
-            preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = updatedBalance
+            preferences[balanceKey] = updatedBalance
             preferences[AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS] = json.encodeToString(chargedFlightIds + flightId)
-            preferences[AppPreferenceKeys.KEY_TICKET_HISTORY] = appendHistoryEntry(
-                preferences[AppPreferenceKeys.KEY_TICKET_HISTORY],
+            preferences[historyKey] = appendHistoryEntry(
+                preferences[historyKey],
                 FlightTicketHistoryEntry(
                     amount = -1,
                     balanceAfter = updatedBalance,
@@ -141,13 +161,14 @@ internal class TicketRepository(
                     detail = context.getString(R.string.repo_ticket_use_detail)
                 )
             )
-            result = TicketSpendResult(success = true, spent = 1)
+            result = TicketSpendResult(success = true, spent = 1, walletOwner = walletOwner)
             preferences.enqueueTicketEvent(
                 eventCode = TicketEventCode.FLIGHT_USE,
                 delta = -1,
                 title = context.getString(R.string.repo_ticket_use_title),
                 detail = context.getString(R.string.repo_ticket_use_detail),
-                clientEventId = flightChargeEventId(flightId)
+                clientEventId = flightChargeEventId(flightId),
+                ownerUid = walletOwner.removePrefix("uid_").takeUnless { walletOwner == SIGNED_OUT_WALLET }
             )
         }
         return result
@@ -164,7 +185,8 @@ internal class TicketRepository(
     suspend fun getAdRewardTierWarningMessage(): String? {
         val today = LocalDate.now().toString()
         val preferences = preferencesStore.data.first()
-        val watchedToday = if (preferences[AppPreferenceKeys.KEY_AD_REWARD_DATE] == today) {
+        val adDate = preferences[AppPreferenceKeys.KEY_AD_REWARD_DATE]
+        val watchedToday = if (adDate == today) {
             preferences[AppPreferenceKeys.KEY_AD_WATCH_COUNT_TODAY] ?: 0
         } else {
             0
@@ -178,49 +200,95 @@ internal class TicketRepository(
     }
 
     suspend fun redeemCode(code: String): RedeemCodeResult {
-        syncPendingTicketEvents()
         val normalized = code.trim().lowercase()
         if (normalized.isBlank()) {
             return RedeemCodeResult.Error(context.getString(R.string.repo_redeem_enter_code))
         }
 
-        val installationId = getOrCreateInstallationId()
-
-        val response = try {
-            redeemCodeRemote(normalized, installationId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            reportDataError("Failed to redeem code from remote API", e)
-            return RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
-        }
-
-        if (!response.ok || response.rewardAmount == null) {
-            return RedeemCodeResult.Error(mapRedeemError(response.error))
-        }
-
-        val rewardAmount = response.rewardAmount
-        val serverTicketCount = response.ticketCount
-        preferencesStore.edit { preferences ->
-            val currentBalance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
-            val updatedBalance = serverTicketCount ?: (currentBalance + rewardAmount)
-            preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = updatedBalance
-            preferences[AppPreferenceKeys.KEY_TICKET_HISTORY] = appendHistoryEntry(
-                preferences[AppPreferenceKeys.KEY_TICKET_HISTORY],
-                FlightTicketHistoryEntry(
-                    amount = rewardAmount,
-                    balanceAfter = updatedBalance,
-                    title = context.getString(R.string.repo_redeem_title),
-                    detail = context.getString(
-                        R.string.repo_redeem_detail_format,
-                        normalized.uppercase(),
-                        rewardAmount
-                    )
+        return syncLock.withLock {
+            syncPendingTicketEventsLocked()
+            val requestUid = preferencesStore.data.first().linkedAccountUid()
+            val requestOwner = requestUid?.let(::walletOwnerKey) ?: SIGNED_OUT_WALLET
+            if (requestUid != null) {
+                val pending = decodePendingEvents(
+                    preferencesStore.data.first()[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
                 )
-            )
-        }
+                if (pending.any { it.ownerUid == requestUid }) {
+                    return@withLock RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+                }
+            }
+            val requestToken = if (requestUid == null) null else getIdToken(requestUid)
+            if (requestUid != null && requestToken == null) {
+                return@withLock RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+            }
 
-        return RedeemCodeResult.Success(rewardAmount)
+            val response = try {
+                redeemCodeRemote(normalized, getOrCreateInstallationId(), requestToken)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reportDataError("Failed to redeem code from remote API", e)
+                return@withLock RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+            }
+
+            if (!response.ok || response.rewardAmount == null) {
+                return@withLock RedeemCodeResult.Error(mapRedeemError(response.error))
+            }
+
+            val rewardAmount = response.rewardAmount
+            if (requestUid != null && response.ticketCount == null) {
+                return@withLock RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+            }
+            val codeKey = normalized.uppercase()
+            var applied = false
+            preferencesStore.edit { preferences ->
+                if (requestUid != null && preferences.walletOwner() != requestOwner) return@edit
+                val balanceKey = AppPreferenceKeys.walletBalance(requestOwner)
+                val historyKey = AppPreferenceKeys.walletHistory(requestOwner)
+                val redeemedCodesKey = AppPreferenceKeys.walletRedeemedCodes(requestOwner)
+                val redeemedCodes = decodeRedeemedCodes(preferences[redeemedCodesKey])
+                val redeemDetail = context.getString(
+                    R.string.repo_redeem_detail_format,
+                    codeKey,
+                    rewardAmount
+                )
+                val alreadyRecorded = requestUid != null && codeKey in redeemedCodes
+                val pendingDelta = if (requestUid == null) 0 else decodePendingEvents(
+                    preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
+                ).filter { it.ownerUid == requestUid }.sumOf { it.delta }
+                val updatedBalance = if (requestUid == null) {
+                    (preferences[balanceKey] ?: 0) + rewardAmount
+                } else {
+                    requireNotNull(response.ticketCount) + pendingDelta
+                }
+                preferences[balanceKey] = updatedBalance
+                if (!alreadyRecorded) {
+                    preferences[historyKey] = appendHistoryEntry(
+                        preferences[historyKey],
+                        FlightTicketHistoryEntry(
+                            amount = rewardAmount,
+                            balanceAfter = updatedBalance,
+                            title = context.getString(R.string.repo_redeem_title),
+                            detail = redeemDetail
+                        )
+                    )
+                }
+                if (requestUid != null && codeKey !in redeemedCodes) {
+                    preferences[redeemedCodesKey] = json.encodeToString(redeemedCodes + codeKey)
+                }
+                applied = true
+            }
+
+            if (applied) RedeemCodeResult.Success(rewardAmount)
+            else RedeemCodeResult.Error(context.getString(R.string.repo_redeem_network_error))
+        }
+    }
+
+    private fun decodeRedeemedCodes(value: String?): List<String> = try {
+        if (value.isNullOrBlank()) emptyList() else json.decodeFromString(value)
+    } catch (e: Exception) {
+        reportDataError("Failed to decode redeemed ticket codes", e)
+        emptyList()
     }
 
     private fun appendHistoryEntry(existingJson: String?, entry: FlightTicketHistoryEntry): String {
@@ -252,6 +320,9 @@ internal class TicketRepository(
         )
 
         preferencesStore.edit { preferences ->
+            val owner = preferences.walletOwner()
+            val balanceKey = AppPreferenceKeys.walletBalance(owner)
+            val historyKey = AppPreferenceKeys.walletHistory(owner)
             val isSameDay = preferences[AppPreferenceKeys.KEY_AD_REWARD_DATE] == today
             val watchedToday = if (isSameDay) {
                 preferences[AppPreferenceKeys.KEY_AD_WATCH_COUNT_TODAY] ?: 0
@@ -272,12 +343,12 @@ internal class TicketRepository(
 
             if (updatedProgress >= adsRequired) {
                 val rewardAmount = 1
-                val currentBalance = preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
+                val currentBalance = preferences[balanceKey] ?: 0
                 val updatedBalance = currentBalance + rewardAmount
-                preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = updatedBalance
+                preferences[balanceKey] = updatedBalance
                 preferences[AppPreferenceKeys.KEY_AD_REWARD_PROGRESS] = 0
-                preferences[AppPreferenceKeys.KEY_TICKET_HISTORY] = appendHistoryEntry(
-                    preferences[AppPreferenceKeys.KEY_TICKET_HISTORY],
+                preferences[historyKey] = appendHistoryEntry(
+                    preferences[historyKey],
                     FlightTicketHistoryEntry(
                         amount = rewardAmount,
                         balanceAfter = updatedBalance,
@@ -319,9 +390,9 @@ internal class TicketRepository(
         }
     }
 
-    private suspend fun redeemCodeRemote(code: String, installationId: String): RedeemApiResponse =
+    private suspend fun redeemCodeRemote(code: String, installationId: String, idToken: String?): RedeemApiResponse =
         json.decodeFromString(
-            api.post("/redeem", getIdToken(null), json.encodeToString(RedeemApiRequest(code.uppercase(), installationId)))
+            api.post("/redeem", idToken, json.encodeToString(RedeemApiRequest(code.uppercase(), installationId)))
         )
 
     private fun mapRedeemError(error: String?): String {
@@ -350,13 +421,11 @@ internal class TicketRepository(
 
     suspend fun resetTicketData() {
         preferencesStore.edit { preferences ->
-            preferences.remove(AppPreferenceKeys.KEY_FLIGHT_TICKETS)
+            preferences.asMap().keys.filter { it.name.startsWith("wallet_") }.forEach { preferences.remove(it) }
             preferences.remove(AppPreferenceKeys.KEY_LAST_DAILY_TICKET_DATE)
             preferences.remove(AppPreferenceKeys.KEY_AD_REWARD_DATE)
             preferences.remove(AppPreferenceKeys.KEY_AD_WATCH_COUNT_TODAY)
             preferences.remove(AppPreferenceKeys.KEY_AD_REWARD_PROGRESS)
-            preferences.remove(AppPreferenceKeys.KEY_TICKET_HISTORY)
-            preferences.remove(AppPreferenceKeys.KEY_USED_REDEEM_CODES)
             preferences.remove(AppPreferenceKeys.KEY_INSTALLATION_ID)
             preferences.remove(AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS)
             preferences.remove(AppPreferenceKeys.KEY_CHARGED_FLIGHT_IDS)
@@ -397,10 +466,9 @@ internal class TicketRepository(
                 } else {
                     preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS] = json.encodeToString(remaining)
                 }
-                if (preferences.linkedAccountUid() == ownerUid) {
-                    val pendingDelta = remaining.filter { it.ownerUid == ownerUid }.sumOf { it.delta }
-                    preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = (confirmed + pendingDelta).coerceAtLeast(0)
-                }
+                val pendingDelta = remaining.filter { it.ownerUid == ownerUid }.sumOf { it.delta }
+                preferences[AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))] =
+                    (confirmed + pendingDelta).coerceAtLeast(0)
             }
         }
     }
@@ -411,35 +479,45 @@ internal class TicketRepository(
         val pending = decodePendingEvents(snapshot[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
             .filter { it.ownerUid == ownerUid }
         if (pending.isNotEmpty()) {
+            val balanceKey = AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))
+            if (snapshot[balanceKey] == null) {
+                preferencesStore.edit { preferences ->
+                    if (preferences.linkedAccountUid() == ownerUid && preferences[balanceKey] == null) {
+                        // Reserve unconfirmed spends without granting unconfirmed rewards.
+                        val reserved = pending.sumOf { it.delta.coerceAtMost(0) }
+                        preferences[balanceKey] = (serverTicketCount + reserved).coerceAtLeast(0)
+                    }
+                }
+            }
             syncPendingTicketEventsLocked()
             val afterSync = preferencesStore.data.first()
             return@withLock if (afterSync.linkedAccountUid() == ownerUid) {
-                afterSync[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: serverTicketCount
+                afterSync[balanceKey] ?: serverTicketCount
             } else serverTicketCount
         }
-        val localTicketCount = snapshot[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: 0
-        val mergedTicketCount = maxOf(serverTicketCount, localTicketCount)
+        val localTicketCount = snapshot[AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))]
         val idToken = getIdToken(ownerUid) ?: return@withLock serverTicketCount
         val confirmedTicketCount = try {
-            mergeTicketsRemote(idToken, mergedTicketCount).ticketCount ?: mergedTicketCount
+            mergeTicketsRemote(idToken, 0).ticketCount ?: serverTicketCount
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             reportDataError("Failed to merge local tickets with account", e)
-            mergedTicketCount
+            localTicketCount ?: serverTicketCount
         }
         val updated = preferencesStore.edit { preferences ->
             if (preferences.linkedAccountUid() == ownerUid) {
                 val current = decodePendingEvents(preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS])
                 val delta = current.filter { it.ownerUid == ownerUid }.sumOf { it.delta }
-                preferences[AppPreferenceKeys.KEY_FLIGHT_TICKETS] = (confirmedTicketCount + delta).coerceAtLeast(0)
+                preferences[AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))] =
+                    (confirmedTicketCount + delta).coerceAtLeast(0)
             }
         }
         if (updated.linkedAccountUid() != ownerUid) return@withLock serverTicketCount
         syncPendingTicketEventsLocked()
         val afterSync = preferencesStore.data.first()
         if (afterSync.linkedAccountUid() == ownerUid) {
-            afterSync[AppPreferenceKeys.KEY_FLIGHT_TICKETS] ?: confirmedTicketCount
+            afterSync[AppPreferenceKeys.walletBalance(walletOwnerKey(ownerUid))] ?: confirmedTicketCount
         } else serverTicketCount
     }
 
@@ -448,9 +526,10 @@ internal class TicketRepository(
         delta: Int,
         title: String,
         detail: String,
-        clientEventId: String = UUID.randomUUID().toString()
+        clientEventId: String = UUID.randomUUID().toString(),
+        ownerUid: String? = linkedAccountUid()
     ) {
-        val ownerUid = linkedAccountUid() ?: return
+        if (ownerUid == null) return
         val event = PendingTicketEvent(
             clientEventId = clientEventId,
             eventCode = eventCode,
@@ -478,6 +557,10 @@ internal class TicketRepository(
         this[AppPreferenceKeys.KEY_ACCOUNT_FIREBASE_UID]?.takeIf {
             it.isNotBlank() && !this[AppPreferenceKeys.KEY_ACCOUNT_USER_CODE].isNullOrBlank()
         }
+
+    private fun Preferences.walletOwner(): String = linkedAccountUid()?.let(::walletOwnerKey) ?: SIGNED_OUT_WALLET
+
+    private fun walletOwnerKey(uid: String): String = "uid_$uid"
 
     private fun decodePendingEvents(value: String?): List<PendingTicketEvent> {
         return try {

@@ -7,9 +7,15 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 
-val Context.dataStore by preferencesDataStore(name = "settings")
+val Context.dataStore by preferencesDataStore(
+    name = "settings",
+    produceMigrations = { listOf(LegacyWalletDataMigration) }
+)
 
 object AppPreferenceKeys {
+    fun walletBalance(owner: String) = intPreferencesKey("wallet_${owner}_flight_tickets")
+    fun walletHistory(owner: String) = stringPreferencesKey("wallet_${owner}_ticket_history")
+    fun walletRedeemedCodes(owner: String) = stringPreferencesKey("wallet_${owner}_redeemed_codes")
     val KEY_UNIT_SYSTEM = stringPreferencesKey("unit_system")
     val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
     val KEY_MAP_STYLE = stringPreferencesKey("map_style")
@@ -28,15 +34,12 @@ object AppPreferenceKeys {
     val KEY_CURRENT_LOCATION = stringPreferencesKey("current_location")
     val KEY_INITIAL_ORIGIN_SETUP_COMPLETED = booleanPreferencesKey("initial_origin_setup_completed")
     val KEY_SANDBOX_TIME_SCALE = stringPreferencesKey("sandbox_time_scale")
-    val KEY_FLIGHT_TICKETS = intPreferencesKey("flight_tickets")
     val KEY_LAST_DAILY_TICKET_DATE = stringPreferencesKey("last_daily_ticket_date")
     val KEY_AD_REWARD_DATE = stringPreferencesKey("ad_reward_date")
     val KEY_AD_WATCH_COUNT_TODAY = intPreferencesKey("ad_watch_count_today")
     val KEY_AD_REWARD_PROGRESS = intPreferencesKey("ad_reward_progress")
     val KEY_EMERGENCY_UNLOCK_LAST_USED_DATE = stringPreferencesKey("emergency_unlock_last_used_date")
     val KEY_EMERGENCY_UNLOCK_ACTIVE_UNTIL = longPreferencesKey("emergency_unlock_active_until")
-    val KEY_TICKET_HISTORY = stringPreferencesKey("ticket_history")
-    val KEY_USED_REDEEM_CODES = stringPreferencesKey("used_redeem_codes")
     val KEY_INSTALLATION_ID = stringPreferencesKey("installation_id")
     val KEY_ACCOUNT_FIREBASE_UID = stringPreferencesKey("account_firebase_uid")
     val KEY_ACCOUNT_USER_CODE = stringPreferencesKey("account_user_code")

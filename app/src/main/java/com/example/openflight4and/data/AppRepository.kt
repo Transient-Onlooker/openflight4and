@@ -243,14 +243,8 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
     override suspend fun getAdRewardTierWarningMessage(): String? =
         ticketRepository.getAdRewardTierWarningMessage()
 
-    suspend fun consumeTicketForLongFlight(): TicketSpendResult =
-        ticketRepository.consumeTicketForLongFlight()
-
-    suspend fun consumeTicketForLongFlight(flightId: String): TicketSpendResult =
-        ticketRepository.consumeTicketForLongFlight(flightId)
-
-    suspend fun consumeTicketForLongFlightLocally(flightId: String): TicketSpendResult =
-        ticketRepository.consumeTicketForLongFlightLocally(flightId)
+    suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String): TicketSpendResult =
+        ticketRepository.consumeTicketForLongFlightLocally(flightId, walletOwner)
 
     override suspend fun rewardTicketsFromAd(): AdTicketRewardResult = ticketRepository.rewardTicketsFromAd()
 
@@ -291,7 +285,8 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
 data class TicketSpendResult(
     val success: Boolean,
     val spent: Int,
-    val message: String? = null
+    val message: String? = null,
+    val walletOwner: String? = null
 )
 
 data class AdTicketRewardResult(
