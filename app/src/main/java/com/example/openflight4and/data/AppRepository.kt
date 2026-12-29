@@ -6,6 +6,11 @@ import com.example.openflight4and.model.Airport
 import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.model.FlightTicketHistoryEntry
 import com.example.openflight4and.model.FocusLockAllowedAppEntry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +56,7 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
 
     companion object {
         private const val TAG = "AppRepository"
+        private val ticketSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val KEY_CURRENT_LOCATION = AppPreferenceKeys.KEY_CURRENT_LOCATION
     }
 
@@ -274,6 +280,19 @@ class AppRepository(private val context: Context) : AppRepositoryDataSource {
 
     suspend fun syncPendingTicketEvents() {
         ticketRepository.syncPendingTicketEvents()
+    }
+
+    fun requestTicketSync() {
+        // The flight screen and foreground service may both close immediately after a debit.
+        ticketSyncScope.launch {
+            try {
+                syncPendingTicketEvents()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                reportDataError("Ticket sync deferred until next resume", error)
+            }
+        }
     }
 
     private fun reportDataError(message: String, throwable: Throwable) {

@@ -89,7 +89,7 @@ class FlightServiceTest {
             if (failClear) error("simulated interrupted terminal cleanup")
             clearCount++
         }
-        override suspend fun syncPendingTicketEvents() = Unit
+        override fun requestTicketSync() = Unit
         override suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String): TicketSpendResult = synchronized(chargedFlights) {
             if (failNextCharge) {
                 failNextCharge = false
@@ -348,6 +348,25 @@ class FlightServiceTest {
         } finally {
             storeJob.cancelAndJoin()
         }
+    }
+
+    @Test
+    fun recoveryDoesNotAssignLegacyChargesToAnUnrelatedWallet() = runBlocking {
+        val checkpoint = FlightCheckpoint(ActiveFlightStore.bootCount(context), android.os.SystemClock.elapsedRealtime())
+        val legacy = savedFlight(checkpoint, FlightEnding(false, 1000L)).copy(
+            finished = true, walletOwner = null, outstandingCharges = setOf("legacy-unowned")
+        )
+        val next = savedFlight(checkpoint).copy(flightId = "new-flight", walletOwner = "uid_B")
+        store.save(legacy, listOf(DeferredFlightCommand(start = next)))
+        startRecovery()
+        withTimeout(10_000) { FlightService.runtimeState.first { it.isRunning && it.flightId == "new-flight" } }
+        FlightService.jumpToElapsedSeconds(600)
+        withTimeout(10_000) { FlightService.runtimeState.first { it.ticketCharged } }
+        destroyService()
+        val saved = readJournal().flight
+        assertEquals(2, testRepository.balance)
+        assertEquals(setOf("legacy-unowned"), saved.outstandingCharges)
+        assertTrue(saved.pendingCharges.isEmpty())
     }
 
     @Test

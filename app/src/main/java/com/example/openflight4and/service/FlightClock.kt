@@ -26,7 +26,7 @@ internal class FlightClock(
 
     fun checkpoint(bootCount: Int): FlightCheckpoint {
         val now = elapsedRealtime()
-        return FlightCheckpoint(bootCount, now, progressAt(now), observedMillis + (now - anchorTime), paused)
+        return FlightCheckpoint(bootCount, now, progressAt(now), observedAt(now), paused)
     }
 
     fun setPaused(paused: Boolean): Long {
@@ -43,15 +43,21 @@ internal class FlightClock(
     }
 
     private fun reanchor(now: Long, progress: Double) {
-        observedMillis += now - anchorTime
+        observedMillis = observedAt(now)
         anchorTime = now
         anchorProgress = progress
     }
+
+    private fun observedAt(now: Long) = observedMillis +
+        observedDelta(now - anchorTime, paused, anchorProgress, limit, speed)
 
     private fun progressAt(now: Long): Double =
         if (paused) anchorProgress else (anchorProgress + (now - anchorTime) * speed).coerceIn(0.0, limit)
 
     companion object {
+        fun observedDelta(delta: Long, paused: Boolean, progress: Double, limit: Double, speed: Double): Long =
+            if (paused) delta else delta.coerceAtMost(kotlin.math.ceil((limit - progress).coerceAtLeast(0.0) / speed).toLong())
+
         fun normalizedSpeed(speed: Float): Double =
             if (speed.isFinite()) speed.toString().toDouble().coerceIn(0.001, 1000.0) else 1.0
     }

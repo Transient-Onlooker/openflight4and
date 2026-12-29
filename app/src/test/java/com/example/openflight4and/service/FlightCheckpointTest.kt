@@ -21,8 +21,21 @@ class FlightCheckpointTest {
         val recovered = saved.recover(4, 5000L, 10.0, 60_000.0)
         assertEquals(900.0, recovered.progressMillis, 0.0)
         assertEquals(4500L, recovered.observedMillis)
-        assertEquals(4500L, recovered.observedMillis)
         assertTrue(recovered.paused)
+    }
+
+    @Test
+    fun lateRecoveryAndDelayedTicksExcludeTimePastArrivalAtScaledSpeed() {
+        val saved = FlightCheckpoint(4, 1000L, 1_140_000.0, 570_000L)
+        val now = 3_601_000L
+        val recovered = saved.recover(4, now, 2.0, 1_200_000.0)
+        assertEquals(600_000L, recovered.observedMillis)
+        assertEquals(1_200_000.0, recovered.progressMillis, 0.0)
+        val clock = FlightClock(1200, 2f) { now }
+        clock.restore(saved)
+        assertEquals(600_000L, clock.checkpoint(4).observedMillis)
+        clock.restore(recovered)
+        assertEquals(600_000L, clock.checkpoint(4).observedMillis)
     }
 
     @Test

@@ -20,6 +20,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -60,6 +61,7 @@ class MainScreenViewModel(
 ) : ViewModel() {
 
     private var restoredLaunchOriginIata: String? = null
+    private var startFlightJob: Job? = null
 
     private val fallbackOrigin = initialAirports.find { it.iata == "ICN" }
         ?: initialAirports.firstOrNull() ?: Airport(
@@ -132,6 +134,7 @@ class MainScreenViewModel(
     }
 
     fun prepareNewFlight() {
+        startFlightJob?.cancel()
         restoredLaunchOriginIata = null
         _uiState.update { state ->
             state.copy(
@@ -284,7 +287,8 @@ class MainScreenViewModel(
         sandboxTimeScale: Float,
         notificationUpdateSeconds: Int
     ) {
-        viewModelScope.launch {
+        if (startFlightJob?.isActive == true || _uiState.value.currentDraft.flightId != null) return
+        startFlightJob = viewModelScope.launch {
             val selected = _uiState.value.currentDraft
             if (selected.destination == null || selected.destination.iata == selected.origin.iata) {
                 _events.emit(MainScreenEvent.ReselectDestination)

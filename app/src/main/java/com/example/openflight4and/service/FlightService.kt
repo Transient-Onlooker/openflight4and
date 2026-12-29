@@ -50,7 +50,7 @@ class FlightService : Service() {
         suspend fun saveSession(session: com.example.openflight4and.model.FlightSession)
         suspend fun clearEmergencyUnlockActive()
         suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String): TicketSpendResult
-        suspend fun syncPendingTicketEvents()
+        fun requestTicketSync()
         suspend fun saveDestinationAsCurrentLocation(destinationIata: String)
     }
 
@@ -187,7 +187,7 @@ class FlightService : Service() {
                     override suspend fun clearEmergencyUnlockActive() = appRepository.clearEmergencyUnlockActive()
                     override suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String) =
                         appRepository.consumeTicketForLongFlightLocally(flightId, walletOwner)
-                    override suspend fun syncPendingTicketEvents() = appRepository.syncPendingTicketEvents()
+                    override fun requestTicketSync() = appRepository.requestTicketSync()
                     override suspend fun saveDestinationAsCurrentLocation(destinationIata: String) =
                         appRepository.saveDestinationAsCurrentLocation(destinationIata)
                 }
@@ -354,7 +354,7 @@ class FlightService : Service() {
         val content = "$currentOriginIata -> $currentDestinationIata | ${formatDisplayedFlightTime()}"
         startForeground(NOTIFICATION_ID, createNotification(content, currentOriginIata, currentDestinationIata))
         publishRuntimeState()
-        if (saved.ticketCharged) syncPendingChargeEvents(saved.flightId)
+        if (saved.ticketCharged) repository.requestTicketSync()
         requestTicketChargeIfEligible()
         if (saved.terminal != null) {
             if (saved.terminal.completed) terminalDecision.tryComplete() else terminalDecision.tryStop()
@@ -669,7 +669,7 @@ class FlightService : Service() {
                         _ticketCharged = true
                         publishRuntimeState()
                     }
-                    syncPendingChargeEvents(id)
+                    repository.requestTicketSync()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -679,18 +679,6 @@ class FlightService : Service() {
             }
         }
         pendingTicketCharge = ticketChargeJob
-    }
-
-    private fun syncPendingChargeEvents(flightId: String) {
-        serviceScope.launch(Dispatchers.IO) {
-            try {
-                repository.syncPendingTicketEvents()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.e(TAG, "Failed to sync ticket charge for $flightId", error)
-            }
-        }
     }
 
     private fun handleInFlightScreenVisibilityChanged(isVisible: Boolean) {

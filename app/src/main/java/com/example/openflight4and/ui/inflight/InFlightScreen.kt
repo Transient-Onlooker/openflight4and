@@ -189,7 +189,8 @@ fun InFlightScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val serviceRuntimeState by FlightService.runtimeState.collectAsState()
     val fallbackFlightId = remember { UUID.randomUUID().toString() }
-    val sessionFlightId = serviceRuntimeState.flightId ?: draft.flightId ?: fallbackFlightId
+    val sessionFlightId = serviceRuntimeState.flightId?.takeIf { serviceRuntimeState.isRunning }
+        ?: draft.flightId ?: serviceRuntimeState.flightId ?: fallbackFlightId
     val advancedLockEnabled by repository.advancedLockEnabled.collectAsState(initial = false)
     val advancedLockPinEnabled by repository.focusLockPinEnabled.collectAsState(initial = false)
     val focusLockEnabled by repository.focusLockEnabled.collectAsState(initial = false)
@@ -700,10 +701,12 @@ fun InFlightScreen(
         if (draft.flightId != sessionFlightId) return@LaunchedEffect
         try {
             val spendResult = repository.consumeTicketForLongFlightLocally(sessionFlightId, owner)
-            if (spendResult.success) fallbackTicketCharged = true
+            if (spendResult.success) {
+                fallbackTicketCharged = true
+                repository.requestTicketSync()
+            }
             if (spendResult.spent > 0) {
                 Toast.makeText(context, context.getString(R.string.ticket_deducted_after_ten_minutes), Toast.LENGTH_SHORT).show()
-                repository.syncPendingTicketEvents()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

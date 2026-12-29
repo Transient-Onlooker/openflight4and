@@ -54,7 +54,7 @@ internal data class FlightCheckpoint(
             bootCount = boot,
             realtimeMillis = now,
             progressMillis = (progressMillis + if (paused) 0.0 else delta * speed).coerceIn(0.0, limit),
-            observedMillis = observedMillis + delta,
+            observedMillis = observedMillis + FlightClock.observedDelta(delta, paused, progressMillis, limit, speed),
             paused = paused || !sameBoot
         )
     }

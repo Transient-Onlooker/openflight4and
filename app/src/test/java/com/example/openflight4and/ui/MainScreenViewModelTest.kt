@@ -135,6 +135,32 @@ class MainScreenViewModelTest {
     }
 
     @Test
+    fun repeatedBoardingWhileCheckingTicketsStartsOneFlight() = runTest {
+        val fake = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd))
+        val allowed = CompletableDeferred<TicketSpendResult>()
+        var checks = 0
+        val repository = object : AppRepositoryDataSource by fake {
+            override suspend fun canStartFlight(estimatedMinutes: Int): TicketSpendResult {
+                checks++
+                return allowed.await()
+            }
+        }
+        val starts = mutableListOf<FlightDraft>()
+        val viewModel = MainScreenViewModel(repository, { draft, _ -> starts += draft }, { _, _ -> 1200 to 115 })
+        advanceUntilIdle()
+        viewModel.updateDestination(TestAirports.hnd)
+        viewModel.startFlightAfterBoardingPass(1f, 10)
+        runCurrent()
+        viewModel.startFlightAfterBoardingPass(1f, 10)
+        allowed.complete(TicketSpendResult(true, 0, walletOwner = "uid_A"))
+        advanceUntilIdle()
+        viewModel.startFlightAfterBoardingPass(1f, 10)
+        advanceUntilIdle()
+        assertEquals(1, checks)
+        assertEquals(starts.single().flightId, viewModel.uiState.value.currentDraft.flightId)
+    }
+
+    @Test
     fun changedOriginDuringTicketCheckRequiresRouteReselection() = runTest {
         val fake = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd, TestAirports.lax))
         val allowStart = CompletableDeferred<TicketSpendResult>()
