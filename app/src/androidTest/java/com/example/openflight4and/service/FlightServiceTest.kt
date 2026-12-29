@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -237,6 +238,9 @@ class FlightServiceTest {
         Unit
     }
 
+    // AtomicFile readers must not run concurrently with the service's main-thread writes.
+    private suspend fun readJournal() = withContext(Dispatchers.Main) { checkNotNull(store.loadJournal()) }
+
     private fun startRecovery() {
         ContextCompat.startForegroundService(
             context, Intent(context, FlightService::class.java).setAction(FlightService.ACTION_RECOVER)
@@ -380,7 +384,7 @@ class FlightServiceTest {
         assertTrue(state.isPaused)
         assertEquals(600L, state.secondsElapsed)
         assertEquals(2, testRepository.balance)
-        assertFalse(checkNotNull(store.load()).chargePending)
+        assertFalse(readJournal().flight.chargePending)
     }
 
     @Test
@@ -396,7 +400,7 @@ class FlightServiceTest {
             .putExtra("duration_minutes", 30).putExtra("flight_id", "next-flight"))
         context.startService(Intent(context, FlightService::class.java).setAction(FlightService.ACTION_PAUSE))
         withTimeout(10_000) {
-            while (store.loadJournal()?.deferred?.size != 2) delay(25)
+            while (readJournal().deferred.size != 2) delay(25)
         }
         destroyService()
         testRepository.failClear = false
@@ -406,7 +410,7 @@ class FlightServiceTest {
         }
         assertEquals(1800L, state.totalSeconds)
         assertEquals(1, testRepository.clearCount)
-        assertTrue(checkNotNull(store.loadJournal()).deferred.isEmpty())
+        assertTrue(readJournal().deferred.isEmpty())
     }
 
     @Test
@@ -431,7 +435,7 @@ class FlightServiceTest {
         ))
         startRecovery()
         withTimeout(10_000) {
-            while (store.load()?.finished != true || FlightService.getServiceInstance() != null) delay(25)
+            while (!readJournal().flight.finished || FlightService.getServiceInstance() != null) delay(25)
         }
         val journal = checkNotNull(store.loadJournal())
         assertEquals("next-flight", journal.flight.flightId)
@@ -476,7 +480,7 @@ class FlightServiceTest {
         ))
         startRecovery()
         withTimeout(10_000) {
-            while (store.load()?.ticketCharged != true || FlightService.getServiceInstance() != null) delay(25)
+            while (!readJournal().flight.ticketCharged || FlightService.getServiceInstance() != null) delay(25)
         }
         assertEquals(2, testRepository.balance)
         assertTrue(checkNotNull(store.load()).pendingCharges.isEmpty())
@@ -493,16 +497,19 @@ class FlightServiceTest {
         store.save(savedFlight(checkpoint, FlightEnding(false, 601_000L)).copy(chargePending = true))
         startRecovery()
         withTimeout(10_000) {
-            while (store.load()?.finished != true || FlightService.getServiceInstance() != null) delay(25)
+            while (testRepository.clearCount == 0 || FlightService.getServiceInstance() != null) delay(25)
         }
-        assertEquals(mapOf("durable-flight" to "uid_A"), checkNotNull(store.load()).pendingCharges)
+        val unpaid = readJournal().flight
+        assertTrue(unpaid.finished)
+        assertEquals(mapOf("durable-flight" to "uid_A"), unpaid.pendingCharges)
         assertFalse(testRepository.sessions.getValue("durable-flight").isCompleted)
         assertTrue(testRepository.destination == null)
         testRepository.balance = 1
         startRecovery()
         withTimeout(10_000) {
-            while (store.load()?.pendingCharges?.isEmpty() != true) delay(25)
+            while (testRepository.balance != 0 || FlightService.getServiceInstance() != null) delay(25)
         }
+        assertTrue(readJournal().flight.pendingCharges.isEmpty())
         assertEquals(0, testRepository.balance)
         assertEquals(1, testRepository.clearCount)
         assertEquals(1, testRepository.sessions.size)
@@ -519,12 +526,12 @@ class FlightServiceTest {
         withTimeout(10_000) {
             while (testRepository.sessions.isEmpty()) delay(25)
         }
-        assertFalse(checkNotNull(store.load()).finished)
+        assertFalse(readJournal().flight.finished)
         destroyService()
         testRepository.failClear = false
         startRecovery()
         withTimeout(10_000) {
-            while (store.load()?.finished != true) delay(25)
+            while (!readJournal().flight.finished) delay(25)
         }
         val session = testRepository.sessions.getValue("durable-flight")
         assertEquals(1, testRepository.sessions.size)
