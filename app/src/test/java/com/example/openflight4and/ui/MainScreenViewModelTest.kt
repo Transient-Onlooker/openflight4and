@@ -163,6 +163,7 @@ class MainScreenViewModelTest {
         viewModel.startFlightAfterBoardingPass(1f, 10)
         advanceUntilIdle()
         assertEquals(2, checks)
+        assertEquals(2, starts.size)
         assertEquals(2, starts.map { it.flightId }.distinct().size)
     }
 
