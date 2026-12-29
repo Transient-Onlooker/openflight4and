@@ -316,6 +316,35 @@ class FlightServiceTest {
     }
 
     @Test
+    fun corruptJournalIsPreservedWhenRecoveryFails() {
+        val file = java.io.File(context.noBackupFilesDir, "active-flight-test.json")
+        file.writeText("{broken")
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            assertTrue(store.readForRecovery(context).isFailure)
+        }
+        assertEquals("{broken", file.readText())
+    }
+
+    @Test
+    fun recoveryDiscardsControlsAfterQueuedStopAndPersistsEmptyQueue() = runBlocking {
+        val checkpoint = FlightCheckpoint(ActiveFlightStore.bootCount(context), android.os.SystemClock.elapsedRealtime())
+        val previous = savedFlight(checkpoint, FlightEnding(false, 1000L))
+        store.save(previous, listOf(
+            DeferredFlightCommand(start = savedFlight(checkpoint).copy(flightId = "next-flight")),
+            DeferredFlightCommand(action = FlightService.ACTION_STOP),
+            DeferredFlightCommand(action = FlightService.ACTION_PAUSE),
+            DeferredFlightCommand(action = FlightService.ACTION_RESUME)
+        ))
+        startRecovery()
+        withTimeout(10_000) {
+            while (store.load()?.finished != true || FlightService.getServiceInstance() != null) delay(25)
+        }
+        val journal = checkNotNull(store.loadJournal())
+        assertEquals("next-flight", journal.flight.flightId)
+        assertTrue(journal.deferred.isEmpty())
+    }
+
+    @Test
     fun stoppedFlightRetainsUnpaidChargeUntilLaterRecovery() = runBlocking {
         val checkpoint = FlightCheckpoint(
             ActiveFlightStore.bootCount(context), android.os.SystemClock.elapsedRealtime(),

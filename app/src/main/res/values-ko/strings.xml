@@ -354,6 +354,7 @@
 
     <!-- Notifications -->
     <string name="flight_notification_preparing">비행 준비 중...</string>
+    <string name="flight_recovery_failed">저장된 비행을 읽을 수 없습니다. 비행 데이터는 그대로 보관됩니다.</string>
     <string name="flight_notification_completed">비행 완료!</string>
     <string name="flight_notification_title_active">현재 비행 중</string>
     <string name="flight_notification_title_completed">비행 완료</string>

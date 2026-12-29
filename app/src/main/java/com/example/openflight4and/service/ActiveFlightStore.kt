@@ -3,6 +3,9 @@ package com.example.openflight4and.service
 import android.content.Context
 import android.provider.Settings
 import android.util.AtomicFile
+import android.util.Log
+import android.widget.Toast
+import com.example.openflight4and.R
 import java.io.File
 import java.io.FileNotFoundException
 import kotlinx.serialization.Serializable
@@ -70,6 +73,14 @@ internal class ActiveFlightStore(context: Context, fileName: String = "active-fl
     private val file = AtomicFile(File(context.noBackupFilesDir, fileName))
 
     fun load(): ActiveFlight? = loadJournal()?.flight
+
+    fun readForRecovery(context: Context): Result<FlightJournal?> = try {
+        Result.success(loadJournal())
+    } catch (error: Exception) {
+        Log.e("ActiveFlightStore", "Cannot read flight journal", error)
+        Toast.makeText(context, R.string.flight_recovery_failed, Toast.LENGTH_LONG).show()
+        Result.failure(error)
+    }
 
     fun loadJournal(): FlightJournal? {
         val bytes = try {

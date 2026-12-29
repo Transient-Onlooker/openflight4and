@@ -64,15 +64,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val journal = ActiveFlightStore(this).loadJournal()
+        lifecycleScope.launch { repository.syncPendingTicketEvents() }
+        if (FlightService.getServiceInstance() != null) return
+        val journal = ActiveFlightStore(this).readForRecovery(this).getOrNull()
         if (journal != null && (!journal.flight.finished || journal.deferred.isNotEmpty() ||
-                journal.flight.outstandingCharges.isNotEmpty()) &&
-            FlightService.getServiceInstance() == null) {
+                journal.flight.outstandingCharges.isNotEmpty())) {
             ContextCompat.startForegroundService(
                 this, Intent(this, FlightService::class.java).setAction(FlightService.ACTION_RECOVER)
             )
         }
-        lifecycleScope.launch { repository.syncPendingTicketEvents() }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

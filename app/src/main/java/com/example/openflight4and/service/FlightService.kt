@@ -198,7 +198,10 @@ class FlightService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (activeFlight == null) {
-            activeStore.loadJournal()?.let { journal ->
+            activeStore.readForRecovery(this).getOrElse {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }?.let { journal ->
                 deferredCommands.addAll(journal.deferred)
                 if (journal.flight.finished) {
                     activeFlight = journal.flight
@@ -274,6 +277,10 @@ class FlightService : Service() {
                 return
             }
             deferredCommands.removeFirst()
+            if (flight.finished && command.start == null) {
+                persist(flight)
+                continue
+            }
             applyCommand(command)
         }
     }
@@ -406,11 +413,10 @@ class FlightService : Service() {
             if (ending.completed && deferredCommands.isEmpty()) delay(5000)
             if (activeFlight?.flightId != flight.flightId) return@launch
             terminalJob = null
-            if (deferredCommands.isEmpty()) {
+            drainDeferredCommands()
+            if (activeFlight?.finished == true) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
-            } else {
-                drainDeferredCommands()
             }
         }
     }

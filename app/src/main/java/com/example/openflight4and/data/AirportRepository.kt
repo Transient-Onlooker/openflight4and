@@ -9,6 +9,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
@@ -38,6 +40,15 @@ class AirportRepository(
 
     private val _state = MutableStateFlow<AirportLoadState>(AirportLoadState.Loading)
     val state: StateFlow<AirportLoadState> = _state.asStateFlow()
+
+    internal suspend fun airportsForArrival(): List<Airport> {
+        val result = state.first { it !is AirportLoadState.Loading }
+        if (result is AirportLoadState.Loaded) return result.airports
+        // Let terminal recovery retry a failed asset read before acknowledging arrival.
+        val airports = withContext(ioDispatcher) { loadAirports() }
+        _state.value = AirportLoadState.Loaded(airports)
+        return airports
+    }
 
     init {
         scope.launch(ioDispatcher) {
