@@ -3,6 +3,7 @@ package com.example.openflight4and.ui
 import com.example.openflight4and.FakeAppRepository
 import com.example.openflight4and.MainDispatcherRule
 import com.example.openflight4and.TestAirports
+import com.example.openflight4and.data.AppRepositoryDataSource
 import com.example.openflight4and.data.TicketSpendResult
 import com.example.openflight4and.data.AirportLoadState
 import com.example.openflight4and.data.UpdateRequirement
@@ -10,6 +11,7 @@ import com.example.openflight4and.data.VersionStatus
 import com.example.openflight4and.model.FlightDraft
 import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.InFlightLaunchRequest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -118,11 +120,41 @@ class MainScreenViewModelTest {
         viewModel.updateDestination(TestAirports.hnd)
         viewModel.requestBoardingPass(ticketBalance = 1)
         repository.currentLocation.value = TestAirports.hnd
+        repository.nextStartFlightResult = TicketSpendResult(success = false, spent = 0)
         advanceUntilIdle()
         val event = backgroundScope.async(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.events.first()
         }
         viewModel.startFlightAfterBoardingPass(1f, 10)
+        advanceUntilIdle()
+        assertEquals(MainScreenEvent.ReselectDestination, event.await())
+    }
+
+    @Test
+    fun changedOriginDuringTicketCheckRequiresRouteReselection() = runTest {
+        val fake = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd, TestAirports.lax))
+        val allowStart = CompletableDeferred<TicketSpendResult>()
+        val repository = object : AppRepositoryDataSource by fake {
+            override suspend fun canStartFlight(estimatedMinutes: Int): TicketSpendResult {
+                assertEquals(115, estimatedMinutes)
+                return allowStart.await()
+            }
+        }
+        val viewModel = MainScreenViewModel(
+            repository,
+            startFlightService = { _, _ -> error("Unchecked route started") },
+            estimateFlight = { origin, _ -> if (origin.iata == "ICN") 1200 to 115 else 900 to 90 }
+        )
+        advanceUntilIdle()
+        val event = backgroundScope.async(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.events.first()
+        }
+        viewModel.updateDestination(TestAirports.lax)
+        viewModel.startFlightAfterBoardingPass(1f, 10)
+        runCurrent()
+        fake.currentLocation.value = TestAirports.hnd
+        runCurrent()
+        allowStart.complete(TicketSpendResult(success = true, spent = 0))
         advanceUntilIdle()
         assertEquals(MainScreenEvent.ReselectDestination, event.await())
     }

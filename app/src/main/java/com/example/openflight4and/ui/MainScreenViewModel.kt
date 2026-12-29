@@ -284,7 +284,17 @@ class MainScreenViewModel(
         notificationUpdateSeconds: Int
     ) {
         viewModelScope.launch {
-            val spendResult = repository.canStartFlight(_uiState.value.currentDraft.estimatedMinutes)
+            val selected = _uiState.value.currentDraft
+            if (selected.destination == null || selected.destination.iata == selected.origin.iata) {
+                _events.emit(MainScreenEvent.ReselectDestination)
+                return@launch
+            }
+            val spendResult = repository.canStartFlight(selected.estimatedMinutes)
+            val draft = _uiState.value.currentDraft
+            if (draft.origin != selected.origin || draft.destination != selected.destination) {
+                _events.emit(MainScreenEvent.ReselectDestination)
+                return@launch
+            }
             if (!spendResult.success) {
                 _events.emit(
                     MainScreenEvent.ShowTicketInsufficientDialog(
@@ -294,11 +304,6 @@ class MainScreenViewModel(
                 return@launch
             }
 
-            val draft = _uiState.value.currentDraft
-            if (draft.destination == null || draft.destination.iata == draft.origin.iata) {
-                _events.emit(MainScreenEvent.ReselectDestination)
-                return@launch
-            }
             val draftToStart = draft.copy(timeScale = sandboxTimeScale)
             restoredLaunchOriginIata = draftToStart.origin.iata
             _uiState.update { it.copy(currentDraft = draftToStart) }
