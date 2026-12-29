@@ -19,6 +19,8 @@ import com.example.openflight4and.utils.FlightUtils
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -43,6 +45,7 @@ sealed interface MainScreenEvent {
     data class ShowToast(val message: String) : MainScreenEvent
     data class ShowTicketInsufficientDialog(val message: String) : MainScreenEvent
     data object NavigateToBoardingPass : MainScreenEvent
+    data object ReselectDestination : MainScreenEvent
     data object NavigateToInFlight : MainScreenEvent
 }
 
@@ -56,6 +59,9 @@ class MainScreenViewModel(
     private val initialAirports: List<Airport> = emptyList(),
     private val isFlightServiceRunning: () -> Boolean = { FlightService.isServiceRunning() }
 ) : ViewModel() {
+
+    private var restoredLaunchOriginIata: String? = null
+    private var startFlightJob: Job? = null
 
     private val fallbackOrigin = initialAirports.find { it.iata == "ICN" }
         ?: initialAirports.firstOrNull() ?: Airport(
@@ -92,12 +98,17 @@ class MainScreenViewModel(
                 val airports = (airportLoadState as? AirportLoadState.Loaded)?.airports.orEmpty()
                 val defaultOrigin = resolveDefaultOrigin(currentLocation, recentSessions, airports)
                 _uiState.update { state ->
+                    val draft = state.currentDraft
+                    val destination = draft.destination
                     val updatedDraft = when {
-                        currentLocation != null && state.currentDraft.origin.iata != currentLocation.iata ->
-                            state.currentDraft.copy(origin = currentLocation)
-                        currentLocation == null && state.currentDraft.origin.iata != defaultOrigin.iata ->
-                            state.currentDraft.copy(origin = defaultOrigin)
-                        else -> state.currentDraft
+                        restoredLaunchOriginIata == draft.origin.iata || draft.origin == defaultOrigin -> draft
+                        destination == null -> draft.copy(origin = defaultOrigin)
+                        destination.iata == defaultOrigin.iata ->
+                            draft.copy(origin = defaultOrigin, destination = null, distanceKm = 0, estimatedMinutes = 0)
+                        else -> {
+                            val (distance, duration) = estimateFlight(defaultOrigin, destination)
+                            draft.copy(origin = defaultOrigin, distanceKm = distance, estimatedMinutes = duration)
+                        }
                     }
 
                     state.copy(
@@ -123,6 +134,8 @@ class MainScreenViewModel(
     }
 
     fun prepareNewFlight() {
+        startFlightJob?.cancel()
+        restoredLaunchOriginIata = null
         _uiState.update { state ->
             state.copy(
                 currentDraft = FlightDraft(
@@ -253,6 +266,10 @@ class MainScreenViewModel(
             ?.let { estimateFlight(origin, it).first }
             ?: state.currentDraft.distanceKm
 
+        if (launchRequest.originIata != null && origin.iata == launchRequest.originIata) {
+            restoredLaunchOriginIata = origin.iata
+        }
+
         _uiState.update {
             it.copy(
                 currentDraft = it.currentDraft.copy(
@@ -270,8 +287,19 @@ class MainScreenViewModel(
         sandboxTimeScale: Float,
         notificationUpdateSeconds: Int
     ) {
-        viewModelScope.launch {
-            val spendResult = repository.canStartFlight(_uiState.value.currentDraft.estimatedMinutes)
+        if (startFlightJob?.isActive == true || _uiState.value.currentDraft.flightId != null) return
+        startFlightJob = viewModelScope.launch {
+            val selected = _uiState.value.currentDraft
+            if (selected.destination == null || selected.destination.iata == selected.origin.iata) {
+                _events.emit(MainScreenEvent.ReselectDestination)
+                return@launch
+            }
+            val spendResult = repository.canStartFlight(selected.estimatedMinutes)
+            val draft = _uiState.value.currentDraft
+            if (draft.origin != selected.origin || draft.destination != selected.destination) {
+                _events.emit(MainScreenEvent.ReselectDestination)
+                return@launch
+            }
             if (!spendResult.success) {
                 _events.emit(
                     MainScreenEvent.ShowTicketInsufficientDialog(
@@ -281,7 +309,12 @@ class MainScreenViewModel(
                 return@launch
             }
 
-            val draftToStart = _uiState.value.currentDraft.copy(timeScale = sandboxTimeScale)
+            val draftToStart = draft.copy(
+                timeScale = sandboxTimeScale,
+                walletOwner = spendResult.walletOwner,
+                flightId = UUID.randomUUID().toString()
+            )
+            restoredLaunchOriginIata = draftToStart.origin.iata
             _uiState.update { it.copy(currentDraft = draftToStart) }
             startFlightService(draftToStart, notificationUpdateSeconds)
             _events.emit(MainScreenEvent.NavigateToInFlight)
@@ -331,6 +364,8 @@ class MainScreenViewModel(
                             putExtra("duration_minutes", draftToStart.estimatedMinutes)
                             putExtra("time_scale", draftToStart.timeScale)
                             putExtra("notification_update_seconds", notificationUpdateSeconds)
+                            putExtra("flight_id", draftToStart.flightId)
+                            putExtra("wallet_owner", draftToStart.walletOwner)
                         }
                         application.startForegroundService(intent)
                     },

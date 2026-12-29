@@ -50,13 +50,17 @@ class TicketCenterViewModel(
                 repository.hasCheckedInToday,
                 repository.ticketHistory
             ) { ticketBalance, hasCheckedInToday, ticketHistory ->
-                Triple(ticketBalance, hasCheckedInToday, ticketHistory)
-            }.collectLatest { (ticketBalance, hasCheckedInToday, ticketHistory) ->
+                TicketCenterUiState(
+                    ticketBalance = ticketBalance,
+                    hasCheckedInToday = hasCheckedInToday,
+                    ticketHistory = ticketHistory
+                )
+            }.collectLatest { ticketState ->
                 _uiState.update { state ->
                     state.copy(
-                        ticketBalance = ticketBalance,
-                        hasCheckedInToday = hasCheckedInToday,
-                        ticketHistory = ticketHistory
+                        ticketBalance = ticketState.ticketBalance,
+                        hasCheckedInToday = ticketState.hasCheckedInToday,
+                        ticketHistory = ticketState.ticketHistory
                     )
                 }
             }

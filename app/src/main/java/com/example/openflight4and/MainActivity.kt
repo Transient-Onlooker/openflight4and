@@ -1,10 +1,12 @@
 package com.example.openflight4and
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,9 +20,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.openflight4and.data.AppRepository
+import com.example.openflight4and.service.ActiveFlightStore
+import com.example.openflight4and.service.FlightService
 import com.example.openflight4and.ui.LocalAppRepository
 import com.example.openflight4and.ui.MainScreen
 import com.example.openflight4and.ui.theme.OpenFlightTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -56,6 +61,27 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch {
+            try {
+                repository.syncPendingTicketEvents()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("MainActivity", "Ticket sync deferred until next resume", error)
+            }
+        }
+        if (FlightService.getServiceInstance() != null) return
+        val journal = ActiveFlightStore(this).readForRecovery(this).getOrNull()
+        if (journal != null && (!journal.flight.finished || journal.deferred.isNotEmpty() ||
+                journal.flight.pendingCharges.isNotEmpty())) {
+            ContextCompat.startForegroundService(
+                this, Intent(this, FlightService::class.java).setAction(FlightService.ACTION_RECOVER)
+            )
         }
     }
 

@@ -13,6 +13,24 @@ import org.junit.Test
 
 class AirportRepositoryTest {
     @Test
+    fun arrivalRetriesFailedLoadAndPublishesRecoveredAirports() = runTest {
+        var attempts = 0
+        val repository = AirportRepository(
+            loadAirports = {
+                if (++attempts <= 2) throw java.io.IOException("unavailable")
+                listOf(TestAirports.icn)
+            },
+            reportDataError = { _, _ -> },
+            scope = this,
+            ioDispatcher = StandardTestDispatcher(testScheduler)
+        )
+        val failed = runCatching { repository.airportsForArrival() }
+        assertTrue(failed.exceptionOrNull() is java.io.IOException)
+        assertEquals(listOf(TestAirports.icn), repository.airportsForArrival())
+        assertEquals(AirportLoadState.Loaded(listOf(TestAirports.icn)), repository.state.value)
+    }
+
+    @Test
     fun loadsOnceOffCallerAndPublishesSharedResult() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         var loads = 0

@@ -151,6 +151,11 @@ fun MainScreen(
                     navController.navigate(Screen.BoardingPass.route)
                 }
 
+                MainScreenEvent.ReselectDestination -> {
+                    Toast.makeText(context, com.example.openflight4and.R.string.message_select_destination_first, Toast.LENGTH_SHORT).show()
+                    navController.popBackStack(Screen.SeatSelection.route, inclusive = true)
+                }
+
                 MainScreenEvent.NavigateToInFlight -> {
                     navController.navigate(Screen.InFlight.route) {
                         popUpTo(Screen.Home.route) { inclusive = false }

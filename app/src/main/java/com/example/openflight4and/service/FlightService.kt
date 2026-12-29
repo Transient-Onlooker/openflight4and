@@ -1,48 +1,71 @@
-﻿package com.example.openflight4and.service
+package com.example.openflight4and.service
 
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.example.openflight4and.BuildConfig
 import com.example.openflight4and.MainActivity
 import com.example.openflight4and.R
 import com.example.openflight4and.data.AppRepository
-import com.example.openflight4and.data.AirportLoadState
-import com.example.openflight4and.model.FlightSession
-import com.example.openflight4and.focus.FocusLockUtils
-import com.example.openflight4and.model.Airport
 import com.example.openflight4and.data.FlightSoundSettings
-import com.example.openflight4and.model.FlightTimeDisplayMode
+import com.example.openflight4and.data.TicketSpendResult
+import com.example.openflight4and.focus.FocusLockUtils
+import com.example.openflight4and.model.FlightSession
 import com.example.openflight4and.model.FocusLockAllowedAppEntry
+import com.example.openflight4and.model.FlightTimeDisplayMode
 import com.example.openflight4and.utils.FlightUtils
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.json.Json
-import androidx.datastore.preferences.preferencesDataStore
-import androidx.datastore.preferences.core.edit
+import java.io.IOException
+import java.util.UUID
 import kotlin.math.ceil
-
-// DataStore Extension
-val android.content.Context.dataStore by preferencesDataStore(name = "settings")
 
 class FlightService : Service() {
 
+    internal interface Repository {
+        val focusLockEnabled: Flow<Boolean>
+        val advancedLockEnabled: Flow<Boolean>
+        val focusLockAllowedAppEntries: Flow<List<FocusLockAllowedAppEntry>>
+        val focusLockTemporaryAllowedApps: Flow<Set<String>>
+        val focusLockTemporaryAllowedUntilMillis: Flow<Long>
+        val notificationUpdateSeconds: Flow<Int>
+        val emergencyUnlockActiveUntilMillis: Flow<Long>
+        val flightSoundSettings: Flow<FlightSoundSettings>
+        val flightTimeDisplayMode: Flow<String>
+        suspend fun saveSession(session: com.example.openflight4and.model.FlightSession)
+        suspend fun clearEmergencyUnlockActive()
+        suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String): TicketSpendResult
+        fun requestTicketSync()
+        suspend fun saveDestinationAsCurrentLocation(destinationIata: String)
+    }
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var timerJob: Job? = null
+    private var ticketChargeJob: Job? = null
+    private var ticketChargeRetryAtMillis = 0L
     private var flightClock: FlightClock? = null
-    private lateinit var repository: AppRepository
+    private var terminalDecision = FlightTerminalDecision()
+    private lateinit var activeStore: ActiveFlightStore
+    private var activeFlight: ActiveFlight? = null
+    private var bootCount = -1
+    private var terminalJob: Job? = null
+    private val deferredCommands = ArrayDeque<DeferredFlightCommand>()
+    private lateinit var repository: Repository
     private lateinit var focusLockOverlayController: FocusLockOverlayController
     private lateinit var backgroundNoisePlayer: FlightBackgroundNoisePlayer
     private var focusLockSettingsJob: Job? = null
@@ -55,13 +78,7 @@ class FlightService : Service() {
     private var temporaryFocusLockAllowedUntilMillis = 0L
     private var emergencyUnlockUntilMillis = 0L
     private var currentDurationMinutes: Int = 0
-    private var currentFlightNumber: String = ""
-    private var currentOriginName: String = ""
-    private var currentDestinationName: String = ""
-    private var currentSeatNumber: String? = null
-    private var currentFocusCategory: String? = null
-    private var currentDistanceKm: Int = 0
-    private var flightStartedAtMillis: Long = 0L
+    private var currentFlightId: String = ""
     private var currentNotificationUpdateSeconds: Int = 10
     private var soundSettings: FlightSoundSettings? = null
     private var flightTimeDisplayMode = FlightTimeDisplayMode.REMAINING
@@ -69,11 +86,19 @@ class FlightService : Service() {
     companion object {
         const val CHANNEL_ID = "flight_service_channel"
         const val NOTIFICATION_ID = 1001
+        const val ACTION_RECOVER = "recover_flight"
         const val ACTION_STOP = "stop_flight"
         const val ACTION_PAUSE = "pause_flight"
         const val ACTION_RESUME = "resume_flight"
         private const val TAG = "FlightService"
         private const val MIN_SESSION_HISTORY_MINUTES = 10
+        @Volatile internal var storeFactoryForTests: ((Context) -> ActiveFlightStore)? = null
+        @Volatile internal var repositoryFactoryForTests: ((Context) -> Repository)? = null
+        @Volatile private var pendingTicketCharge: Job? = null
+
+        internal suspend fun awaitPendingTicketChargeForTests() {
+            pendingTicketCharge?.join()
+        }
 
         private val defaultFocusLockAllowedPackages = setOf(
         BuildConfig.APPLICATION_ID,
@@ -89,7 +114,8 @@ class FlightService : Service() {
             val totalSeconds: Long = 0L,
             val ticketCharged: Boolean = false,
             val originIata: String = "N/A",
-            val destinationIata: String = "N/A"
+            val destinationIata: String = "N/A",
+            val flightId: String? = null
         )
 
         // UI ?먯꽌 ?쒕퉬???곹깭瑜??쎄린 ?꾪븳 怨듦컻 蹂??
@@ -130,7 +156,8 @@ class FlightService : Service() {
                 totalSeconds = _totalSeconds,
                 ticketCharged = _ticketCharged,
                 originIata = instance?.currentOriginIata ?: "N/A",
-                destinationIata = instance?.currentDestinationIata ?: "N/A"
+                destinationIata = instance?.currentDestinationIata ?: "N/A",
+                flightId = instance?.currentFlightId?.takeIf { it.isNotBlank() }
             )
         }
     }
@@ -142,111 +169,277 @@ class FlightService : Service() {
         super.onCreate()
         debugLog("Service onCreate()")
         instance = this
-        repository = AppRepository(applicationContext)
+        activeStore = storeFactoryForTests?.invoke(applicationContext) ?: ActiveFlightStore(applicationContext)
+        bootCount = ActiveFlightStore.bootCount(applicationContext)
+        repository = repositoryFactoryForTests?.invoke(applicationContext)
+            ?: AppRepository(applicationContext).let { appRepository ->
+                object : Repository {
+                    override val focusLockEnabled = appRepository.focusLockEnabled
+                    override val advancedLockEnabled = appRepository.advancedLockEnabled
+                    override val focusLockAllowedAppEntries = appRepository.focusLockAllowedAppEntries
+                    override val focusLockTemporaryAllowedApps = appRepository.focusLockTemporaryAllowedApps
+                    override val focusLockTemporaryAllowedUntilMillis = appRepository.focusLockTemporaryAllowedUntilMillis
+                    override val notificationUpdateSeconds = appRepository.notificationUpdateSeconds
+                    override val emergencyUnlockActiveUntilMillis = appRepository.emergencyUnlockActiveUntilMillis
+                    override val flightSoundSettings = appRepository.flightSoundSettings
+                    override val flightTimeDisplayMode = appRepository.flightTimeDisplayMode
+                    override suspend fun saveSession(session: FlightSession) = appRepository.saveSession(session)
+                    override suspend fun clearEmergencyUnlockActive() = appRepository.clearEmergencyUnlockActive()
+                    override suspend fun consumeTicketForLongFlightLocally(flightId: String, walletOwner: String) =
+                        appRepository.consumeTicketForLongFlightLocally(flightId, walletOwner)
+                    override fun requestTicketSync() = appRepository.requestTicketSync()
+                    override suspend fun saveDestinationAsCurrentLocation(destinationIata: String) =
+                        appRepository.saveDestinationAsCurrentLocation(destinationIata)
+                }
+            }
         focusLockOverlayController = FocusLockOverlayController(applicationContext)
         backgroundNoisePlayer = FlightBackgroundNoisePlayer(applicationContext)
         createNotificationChannel()
         observeFocusLockSettings()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        debugLog("Service onStartCommand()")
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = try {
+        handleStartCommand(intent, startId)
+    } catch (error: IOException) {
+        stopAfterJournalFailure(error)
+        START_NOT_STICKY
+    }
 
-        if (intent?.action == ACTION_STOP) {
-            debugLog("Service stop requested")
-            timerJob?.cancel()
-            flightClock?.let { _secondsElapsed = it.elapsedSeconds() }
-            flightClock = null
-            backgroundNoisePlayer.stop()
-            _isRunning = false
-            _isPaused = false
-            publishRuntimeState()
-            serviceScope.launch {
-                persistFlightSession(isCompleted = false)
-                repository.clearEmergencyUnlockActive()
-                stopFocusLockMonitor()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+    private fun stopAfterJournalFailure(error: IOException) {
+        Log.e(TAG, "Cannot persist flight journal", error)
+        Toast.makeText(this, R.string.flight_save_failed, Toast.LENGTH_LONG).show()
+        serviceScope.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun handleStartCommand(intent: Intent?, startId: Int): Int {
+        if (activeFlight == null) {
+            activeStore.readForRecovery(this).getOrElse {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }?.let { journal ->
+                deferredCommands.addAll(journal.deferred)
+                if (journal.flight.finished) {
+                    activeFlight = journal.flight
+                    drainDeferredCommands()
+                } else {
+                    restoreFlight(journal.flight)
+                }
             }
+        }
+        val current = activeFlight
+        if (intent == null || intent.action == ACTION_RECOVER) {
+            if (current != null && !current.finished) return START_STICKY
+            if (current != null && current.pendingCharges.isNotEmpty()) {
+                retryOutstandingCharges(current)
+                return START_STICKY
+            }
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        if (intent?.action == ACTION_PAUSE) {
-            debugLog("Service pause requested")
-            _isPaused = true
-            flightClock?.let { _secondsElapsed = it.setPaused(true) }
-            syncBackgroundNoisePlayback()
-            publishRuntimeState()
-            refreshOngoingNotification(force = true)
+        val action = intent.action
+        val command = when (action) {
+            ACTION_STOP, ACTION_PAUSE, ACTION_RESUME -> DeferredFlightCommand(action = action)
+            else -> DeferredFlightCommand(start = newFlight(intent))
+        }
+        val id = command.start?.flightId
+        if (id != null && (id == current?.flightId || deferredCommands.any { it.start?.flightId == id })) {
+            if (current?.finished == true) stopSelf(startId)
+            return if (current?.finished == true) START_NOT_STICKY else START_STICKY
+        }
+        if (current != null && !current.finished && (current.terminal != null || command.start != null)) {
+            if (command.start != null || deferredCommands.isNotEmpty()) {
+                deferredCommands.addLast(command)
+                if (current.terminal == null) beginTerminal(completed = false) else persist(current)
+            }
             return START_STICKY
         }
-
-        if (intent?.action == ACTION_RESUME) {
-            debugLog("Service resume requested")
-            _isPaused = false
-            flightClock?.let { _secondsElapsed = it.setPaused(false) }
-            syncBackgroundNoisePlayback()
-            publishRuntimeState()
-            refreshOngoingNotification(force = true)
-            return START_STICKY
+        if (command.start == null && !_isRunning) {
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
+        applyCommand(command)
+        return START_STICKY
+    }
 
-        val durationMinutes = intent?.getIntExtra("duration_minutes", 0) ?: 0
-        val totalSeconds = durationMinutes.coerceAtLeast(0) * 60L
-        val originIata = intent?.getStringExtra("origin_iata") ?: "N/A"
-        val destinationIata = intent?.getStringExtra("destination_iata") ?: "N/A"
-        val originName = intent?.getStringExtra("origin_name") ?: ""
-        val destinationName = intent?.getStringExtra("destination_name") ?: ""
-        val flightNumber = intent?.getStringExtra("flight_number") ?: ""
-        val seatNumber = intent?.getStringExtra("seat_number")
-        val focusCategory = intent?.getStringExtra("focus_category")
-        val distanceKm = intent?.getIntExtra("distance_km", 0) ?: 0
-        val timeScale = intent?.getFloatExtra("time_scale", 1f) ?: 1f
-        val notificationUpdateSeconds =
-            (intent?.getIntExtra("notification_update_seconds", 10) ?: 10).coerceIn(1, 30)
-        currentNotificationUpdateSeconds = notificationUpdateSeconds
+    private fun applyCommand(command: DeferredFlightCommand) {
+        val start = command.start
+        if (start != null) {
+            terminalJob?.cancel()
+            terminalJob = null
+            restoreFlight(start.copy(
+                startedAtMillis = System.currentTimeMillis(),
+                checkpoint = FlightCheckpoint(bootCount, SystemClock.elapsedRealtime()),
+                pendingCharges = activeFlight?.pendingCharges.orEmpty(),
+                outstandingCharges = activeFlight?.outstandingCharges.orEmpty()
+            ), recovering = false)
+        } else if (command.action == ACTION_STOP) {
+            beginTerminal(completed = false)
+        } else {
+            checkNotNull(flightClock).setPaused(command.action == ACTION_PAUSE)
+            checkpointFlight()
+            syncBackgroundNoisePlayback()
+            refreshOngoingNotification(force = true)
+        }
+    }
 
-        debugLog("Starting flight: $originIata -> $destinationIata, Duration: $durationMinutes min, TimeScale: $timeScale, NotificationUpdateSeconds: $notificationUpdateSeconds")
+    private fun drainDeferredCommands() {
+        while (deferredCommands.isNotEmpty()) {
+            val flight = checkNotNull(activeFlight)
+            if (flight.terminal != null && !flight.finished) return
+            val command = deferredCommands.first()
+            if (command.start != null && !flight.finished) {
+                beginTerminal(completed = false)
+                return
+            }
+            deferredCommands.removeFirst()
+            if (flight.finished && command.start == null) {
+                persist(flight)
+                continue
+            }
+            applyCommand(command)
+        }
+    }
 
-        // ?쒕퉬???곹깭 珥덇린??
-        _isRunning = true
-        _isPaused = false
-        _totalSeconds = totalSeconds
-        _secondsElapsed = 0L
-        _ticketCharged = false
+    private fun newFlight(intent: Intent): ActiveFlight {
+        val duration = intent.getIntExtra("duration_minutes", 0).coerceAtLeast(0)
+        val speed = intent.getFloatExtra("time_scale", 1f).takeIf { it.isFinite() } ?: 1f
+        return ActiveFlight(
+            flightId = intent.getStringExtra("flight_id")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+            walletOwner = intent.getStringExtra("wallet_owner"),
+            durationMinutes = duration,
+            originIata = intent.getStringExtra("origin_iata") ?: "N/A",
+            destinationIata = intent.getStringExtra("destination_iata") ?: "N/A",
+            originName = intent.getStringExtra("origin_name") ?: "",
+            destinationName = intent.getStringExtra("destination_name") ?: "",
+            flightNumber = intent.getStringExtra("flight_number") ?: "",
+            seatNumber = intent.getStringExtra("seat_number"),
+            focusCategory = intent.getStringExtra("focus_category"),
+            distanceKm = intent.getIntExtra("distance_km", 0),
+            startedAtMillis = 0L,
+            timeScale = speed,
+            notificationUpdateSeconds = intent.getIntExtra("notification_update_seconds", 10).coerceIn(1, 30),
+            checkpoint = FlightCheckpoint(bootCount, 0L)
+        )
+    }
+
+    private fun persist(flight: ActiveFlight) {
+        activeStore.save(flight, deferredCommands.toList())
+        activeFlight = flight
+    }
+
+    private fun restoreFlight(saved: ActiveFlight, recovering: Boolean = true) {
+        timerJob?.cancel()
+        terminalDecision = FlightTerminalDecision()
+        ticketChargeRetryAtMillis = 0L
         _pendingJumpSeconds = null
         _isInFlightScreenVisible = false
-        currentOriginIata = originIata
-        currentDestinationIata = destinationIata
-        currentDurationMinutes = durationMinutes
-        currentFlightNumber = flightNumber
-        currentOriginName = originName
-        currentDestinationName = destinationName
-        currentSeatNumber = seatNumber
-        currentFocusCategory = focusCategory
-        currentDistanceKm = distanceKm
-        flightStartedAtMillis = System.currentTimeMillis()
+        currentFlightId = saved.flightId
+        currentDurationMinutes = saved.durationMinutes
+        currentOriginIata = saved.originIata
+        currentDestinationIata = saved.destinationIata
+        currentNotificationUpdateSeconds = saved.notificationUpdateSeconds
+        _totalSeconds = saved.durationMinutes * 60L
+        _ticketCharged = saved.ticketCharged
+        val checkpoint = if (recovering && saved.terminal == null) {
+            saved.checkpoint.recover(bootCount, SystemClock.elapsedRealtime(),
+                FlightClock.normalizedSpeed(saved.timeScale), _totalSeconds * 1000.0)
+        } else saved.checkpoint
+        persist(withChargeObligation(saved.copy(checkpoint = checkpoint)))
+        _secondsElapsed = (checkpoint.progressMillis / 1000).toLong()
+        _isPaused = checkpoint.paused
+        _isRunning = saved.terminal == null || saved.terminal.completed
+        val content = "$currentOriginIata -> $currentDestinationIata | ${formatDisplayedFlightTime()}"
+        startForeground(NOTIFICATION_ID, createNotification(content, currentOriginIata, currentDestinationIata))
         publishRuntimeState()
-        if (focusLockEnabled) {
-            startFocusLockMonitor()
+        if (saved.ticketCharged) repository.requestTicketSync()
+        requestTicketChargeIfEligible()
+        if (saved.terminal != null) {
+            if (saved.terminal.completed) terminalDecision.tryComplete() else terminalDecision.tryStop()
+            finishTerminal()
+            return
         }
-
-        // 珥덇린 ?뚮┝怨??④퍡 ?ш렇?쇱슫???쒖옉
-        val initialContent = "$originIata -> $destinationIata | ${getString(R.string.flight_notification_preparing)}"
-        startForeground(NOTIFICATION_ID, createNotification(initialContent, originIata, destinationIata))
-        debugLog("Foreground service started with notification ID: $NOTIFICATION_ID")
-        updateNotification(
-            createNotification(
-                "$originIata -> $destinationIata | ${formatDisplayedFlightTime()}",
-                originIata,
-                destinationIata
-            )
-        )
+        flightClock = FlightClock(_totalSeconds, saved.timeScale, SystemClock::elapsedRealtime).apply {
+            restore(checkpoint)
+        }
+        if (focusLockEnabled) startFocusLockMonitor()
         syncBackgroundNoisePlayback()
-
-        flightClock = FlightClock(totalSeconds, timeScale, SystemClock::elapsedRealtime)
+        refreshOngoingNotification(force = true)
         startTimer()
-        return START_STICKY
+        if (recovering) drainDeferredCommands()
+    }
+
+    private fun withChargeObligation(flight: ActiveFlight): ActiveFlight =
+        if (flight.walletOwner != null && !flight.ticketCharged && (flight.chargePending ||
+            (flight.durationMinutes >= 10 && flight.checkpoint.progressMillis >= 600_000))
+        ) {
+            flight.copy(chargePending = true, pendingCharges = flight.pendingCharges + (flight.flightId to flight.walletOwner))
+        } else flight
+
+    private fun checkpointFlight(ending: FlightEnding? = null) {
+        val checkpoint = checkNotNull(flightClock).checkpoint(bootCount)
+        persist(withChargeObligation(checkNotNull(activeFlight).copy(checkpoint = checkpoint, terminal = ending)))
+        _secondsElapsed = (checkpoint.progressMillis / 1000).toLong()
+        _isPaused = checkpoint.paused
+        publishRuntimeState()
+        requestTicketChargeIfEligible()
+    }
+
+    private fun beginTerminal(completed: Boolean) {
+        if (!terminalDecision.isOpen()) return
+        checkpointFlight(FlightEnding(completed, System.currentTimeMillis()))
+        if (completed) terminalDecision.tryComplete() else terminalDecision.tryStop()
+        timerJob?.cancel()
+        flightClock = null
+        finishTerminal()
+    }
+
+    private fun finishTerminal() {
+        if (terminalJob?.isActive == true) return
+        val flight = checkNotNull(activeFlight)
+        val ending = checkNotNull(flight.terminal)
+        backgroundNoisePlayer.stop()
+        stopFocusLockMonitor()
+        _isPaused = false
+        if (!ending.completed) _isRunning = false
+        publishRuntimeState()
+        if (ending.completed) {
+            val text = "$currentOriginIata -> $currentDestinationIata | ${getString(R.string.flight_notification_completed)}"
+            updateNotification(createNotification(text, currentOriginIata, currentDestinationIata, true))
+        }
+        terminalJob = serviceScope.launch {
+            while (true) {
+                try {
+                    requestTicketChargeIfEligible()
+                    ticketChargeJob?.join()
+                    val latest = checkNotNull(activeFlight)
+                    createFlightSession(latest)?.let { repository.saveSession(it) }
+                    if (ending.completed) repository.saveDestinationAsCurrentLocation(flight.destinationIata)
+                    repository.clearEmergencyUnlockActive()
+                    persist(checkNotNull(activeFlight).copy(finished = true))
+                    break
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.e(TAG, "Terminal recovery failed for ${flight.flightId}; retrying", error)
+                    delay(1000)
+                }
+            }
+            _isRunning = false
+            publishRuntimeState()
+            if (ending.completed && deferredCommands.isEmpty()) delay(5000)
+            if (activeFlight?.flightId != flight.flightId) return@launch
+            terminalJob = null
+            try {
+                drainDeferredCommands()
+            } catch (error: IOException) {
+                stopAfterJournalFailure(error)
+                return@launch
+            }
+            activeFlight?.takeIf { it.finished }?.let(::retryOutstandingCharges)
+        }
     }
 
     private fun observeFocusLockSettings() {
@@ -255,7 +448,7 @@ class FlightService : Service() {
             launch {
                 repository.focusLockEnabled.collect { enabled ->
                     focusLockEnabled = enabled
-                    if (_isRunning && enabled) {
+                    if (_isRunning && activeFlight?.terminal == null && enabled) {
                         startFocusLockMonitor()
                     } else {
                         stopFocusLockMonitor()
@@ -318,7 +511,7 @@ class FlightService : Service() {
     private fun syncBackgroundNoisePlayback() {
         val settings = soundSettings ?: return
         backgroundNoisePlayer.setSource(settings.sound, settings.customUri)
-        if (_isRunning && !_isPaused && _totalSeconds > 0L && settings.enabled) {
+        if (_isRunning && activeFlight?.terminal == null && !_isPaused && _totalSeconds > 0L && settings.enabled) {
             backgroundNoisePlayer.resume()
         } else {
             backgroundNoisePlayer.pause()
@@ -392,42 +585,100 @@ class FlightService : Service() {
         val clock = flightClock ?: return
         timerJob?.cancel()
         timerJob = serviceScope.launch {
-            var lastNotificationTime = SystemClock.elapsedRealtime()
-            while (true) {
-                val jumpTarget = _pendingJumpSeconds
-                _pendingJumpSeconds = null
-                val elapsed = if (jumpTarget == null) clock.elapsedSeconds() else clock.seekTo(jumpTarget)
-                if (_secondsElapsed != elapsed) {
-                    _secondsElapsed = elapsed
-                    publishRuntimeState()
-                }
-                if (clock.isComplete(elapsed)) break
-
-                val now = SystemClock.elapsedRealtime()
-                if (!_isPaused && !_isInFlightScreenVisible &&
-                    now - lastNotificationTime >= currentNotificationUpdateSeconds * 1000L
-                ) {
-                    refreshOngoingNotification(force = true)
-                    lastNotificationTime = now
-                }
-                delay(if (_isPaused) 200L else clock.sampleIntervalMillis)
+            try {
+                runTimer(clock)
+            } catch (error: IOException) {
+                stopAfterJournalFailure(error)
             }
-
-            val completedText = "$currentOriginIata -> $currentDestinationIata | ${getString(R.string.flight_notification_completed)}"
-            updateNotification(createNotification(completedText, currentOriginIata, currentDestinationIata, true))
-            persistFlightSession(isCompleted = true)
-            saveDestinationAsCurrentLocation(currentDestinationIata)
-            repository.clearEmergencyUnlockActive()
-            _isRunning = false
-            _isPaused = false
-            publishRuntimeState()
-            backgroundNoisePlayer.stop()
-            stopFocusLockMonitor()
-
-            delay(5000)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
+    }
+
+    private suspend fun runTimer(clock: FlightClock) {
+        var lastNotificationTime = SystemClock.elapsedRealtime()
+        while (currentCoroutineContext().isActive) {
+            val jump = _pendingJumpSeconds
+            _pendingJumpSeconds = null
+            if (jump != null) clock.seekTo(jump)
+            val elapsed = clock.elapsedSeconds()
+            val now = SystemClock.elapsedRealtime()
+            if (clock.isComplete(elapsed)) {
+                beginTerminal(completed = true)
+                break
+            }
+            val previous = checkNotNull(activeFlight).checkpoint
+            if (jump != null || elapsed != _secondsElapsed || (!_isPaused && now - previous.realtimeMillis >= 1000L)) {
+                checkpointFlight()
+            }
+            requestTicketChargeIfEligible()
+            if (!_isPaused && !_isInFlightScreenVisible &&
+                now - lastNotificationTime >= currentNotificationUpdateSeconds * 1000L
+            ) {
+                refreshOngoingNotification(force = true)
+                lastNotificationTime = now
+            }
+            delay(if (_isPaused) 200L else clock.sampleIntervalMillis)
+        }
+    }
+
+    private fun retryOutstandingCharges(flight: ActiveFlight) {
+        if (terminalJob?.isActive == true) return
+        if (flight.pendingCharges.isNotEmpty()) {
+            val content = "${flight.originIata} -> ${flight.destinationIata}"
+            startForeground(NOTIFICATION_ID, createNotification(content, flight.originIata, flight.destinationIata))
+        }
+        terminalJob = serviceScope.launch {
+            // Bound retries when the wallet is empty. The journal survives until the next recovery.
+            for (attempt in 1..2) {
+                if (activeFlight?.pendingCharges.isNullOrEmpty()) break
+                delay((ticketChargeRetryAtMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                requestTicketChargeIfEligible()
+                ticketChargeJob?.join()
+            }
+            if (activeFlight?.finished == true) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
+    }
+
+    private fun requestTicketChargeIfEligible() {
+        val flight = activeFlight ?: return
+        if (flight.pendingCharges.isEmpty() || ticketChargeJob?.isActive == true ||
+            SystemClock.elapsedRealtime() < ticketChargeRetryAtMillis
+        ) return
+        ticketChargeJob = serviceScope.launch {
+            for ((id, owner) in flight.pendingCharges) {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        repository.consumeTicketForLongFlightLocally(id, owner)
+                    }
+                    if (instance !== this@FlightService) return@launch
+                    if (!result.success) {
+                        Log.w(TAG, "Ticket charge pending for $id: ${result.message}")
+                        ticketChargeRetryAtMillis = SystemClock.elapsedRealtime() + 1000L
+                        continue
+                    }
+                    val latest = checkNotNull(activeFlight)
+                    val charged = latest.flightId == id
+                    persist(latest.copy(
+                        pendingCharges = latest.pendingCharges - id,
+                        chargePending = latest.chargePending && !charged,
+                        ticketCharged = latest.ticketCharged || charged
+                    ))
+                    if (charged) {
+                        _ticketCharged = true
+                        publishRuntimeState()
+                    }
+                    repository.requestTicketSync()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.e(TAG, "Failed to commit ticket charge for $id", error)
+                    ticketChargeRetryAtMillis = SystemClock.elapsedRealtime() + 1000L
+                }
+            }
+        }
+        pendingTicketCharge = ticketChargeJob
     }
 
     private fun handleInFlightScreenVisibilityChanged(isVisible: Boolean) {
@@ -441,7 +692,7 @@ class FlightService : Service() {
     }
 
     private fun refreshOngoingNotification(force: Boolean = false) {
-        if (!_isRunning || _totalSeconds <= 0L) {
+        if (!_isRunning || activeFlight?.terminal != null || _totalSeconds <= 0L) {
             return
         }
         if (!force && _isInFlightScreenVisible) {
@@ -488,67 +739,27 @@ class FlightService : Service() {
         return ceil((emergencyUnlockUntilMillis - nowMillis) / 60_000.0).toInt()
     }
 
-    private suspend fun persistFlightSession(isCompleted: Boolean) {
-        if (currentFlightNumber.isBlank()) {
-            return
-        }
-
-        val elapsedMinutes = ((System.currentTimeMillis() - flightStartedAtMillis) / 1000 / 60).toInt()
-        if (elapsedMinutes < MIN_SESSION_HISTORY_MINUTES) {
-            debugLog("Skipping session history save because duration is under $MIN_SESSION_HISTORY_MINUTES minutes")
-            return
-        }
-        val progress = if (_totalSeconds > 0L) {
-            (_secondsElapsed.toFloat() / _totalSeconds.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-
-        repository.saveSession(
-            FlightSession(
-                flightNumber = currentFlightNumber,
-                originIata = currentOriginIata,
-                originName = currentOriginName,
-                destinationIata = currentDestinationIata,
-                destinationName = currentDestinationName,
-                seatNumber = currentSeatNumber,
-                focusCategory = currentFocusCategory,
-                distanceKm = (currentDistanceKm * progress).toInt(),
-                durationMinutes = elapsedMinutes,
-                startTime = flightStartedAtMillis,
-                endTime = System.currentTimeMillis(),
-                isCompleted = isCompleted
-            )
+    private fun createFlightSession(flight: ActiveFlight): FlightSession? {
+        val ending = checkNotNull(flight.terminal)
+        val elapsedMinutes = (flight.checkpoint.observedMillis / 60_000).toInt()
+        if (flight.flightNumber.isBlank() || elapsedMinutes < MIN_SESSION_HISTORY_MINUTES) return null
+        val totalMillis = flight.durationMinutes * 60_000.0
+        val progress = if (totalMillis > 0) (flight.checkpoint.progressMillis / totalMillis).coerceIn(0.0, 1.0) else 0.0
+        return FlightSession(
+            flightNumber = flight.flightNumber,
+            originIata = flight.originIata,
+            originName = flight.originName,
+            destinationIata = flight.destinationIata,
+            destinationName = flight.destinationName,
+            seatNumber = flight.seatNumber,
+            focusCategory = flight.focusCategory,
+            distanceKm = (flight.distanceKm * progress).toInt(),
+            durationMinutes = elapsedMinutes,
+            startTime = flight.startedAtMillis,
+            endTime = ending.endTime,
+            isCompleted = ending.completed,
+            flightId = flight.flightId
         )
-    }
-
-    /**
-     * ?꾩갑吏瑜??꾩옱 ?꾩튂濡????(DataStore)
-     */
-    private suspend fun saveDestinationAsCurrentLocation(destinationIata: String) {
-        try {
-            // 怨듯빆 紐⑸줉?먯꽌 ?꾩갑吏 李얘린
-            val airportState = repository.airports.first { it !is AirportLoadState.Loading }
-            val allAirports = (airportState as? AirportLoadState.Loaded)?.airports.orEmpty()
-
-            val destinationAirport = allAirports.find { it.iata == destinationIata }
-
-            if (destinationAirport != null) {
-                // DataStore ?????- AppRepository ? ?숈씪?????ъ슜
-                val key = com.example.openflight4and.data.AppRepository.KEY_CURRENT_LOCATION
-                debugLog("Saving current location with key: $key")
-                applicationContext.dataStore.edit { preferences ->
-                    preferences[key] =
-                        Json.encodeToString(Airport.serializer(), destinationAirport)
-                    debugLog("Current location DataStore updated")
-                }
-                debugLog("Current location saved to: $destinationIata")
-            } else {
-                debugLog("Destination airport not found: $destinationIata")
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to save current location", e)
-        }
     }
 
     private fun createNotification(

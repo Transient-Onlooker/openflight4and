@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.location.Location
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -52,9 +53,11 @@ import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.maps.android.compose.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import java.util.UUID
 import kotlin.math.*
 
 private const val TrackingTiltDegrees = 60f
@@ -185,6 +188,9 @@ fun InFlightScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val serviceRuntimeState by FlightService.runtimeState.collectAsState()
+    val fallbackFlightId = remember { UUID.randomUUID().toString() }
+    val sessionFlightId = serviceRuntimeState.flightId?.takeIf { serviceRuntimeState.isRunning }
+        ?: draft.flightId ?: serviceRuntimeState.flightId ?: fallbackFlightId
     val advancedLockEnabled by repository.advancedLockEnabled.collectAsState(initial = false)
     val advancedLockPinEnabled by repository.focusLockPinEnabled.collectAsState(initial = false)
     val focusLockEnabled by repository.focusLockEnabled.collectAsState(initial = false)
@@ -367,7 +373,7 @@ fun InFlightScreen(
             scope.launch {
                 saveAndExit(
                     repository = repository,
-                    draft = draft,
+                    draft = draft.copy(flightId = sessionFlightId),
                     progress = progress,
                     isCompleted = false,
                     startTime = System.currentTimeMillis() - secondsElapsed * 1000L,
@@ -686,19 +692,27 @@ fun InFlightScreen(
         }
     }
 
-    LaunchedEffect(secondsElapsed, totalSeconds, ticketCharged) {
-        if (totalSeconds < 600 || ticketCharged || secondsElapsed < 600) {
+    val canRunFallback = !hasServiceRuntimeState && !awaitingServiceShutdownExit && !flightExitHandled
+    LaunchedEffect(canRunFallback, fallbackSecondsElapsed, totalSeconds, ticketCharged, sessionFlightId, draft.walletOwner) {
+        if (!canRunFallback || totalSeconds < 600 || ticketCharged || fallbackSecondsElapsed < 600) {
             return@LaunchedEffect
         }
 
-        val spendResult = repository.consumeTicketForLongFlight()
-        if (spendResult.success) {
-            if (hasServiceRuntimeState) {
-                FlightService.markTicketCharged()
-            } else {
+        val owner = draft.walletOwner ?: return@LaunchedEffect
+        if (draft.flightId != sessionFlightId) return@LaunchedEffect
+        try {
+            val spendResult = repository.consumeTicketForLongFlightLocally(sessionFlightId, owner)
+            if (spendResult.success) {
                 fallbackTicketCharged = true
+                repository.requestTicketSync()
             }
-            Toast.makeText(context, context.getString(R.string.ticket_deducted_after_ten_minutes), Toast.LENGTH_SHORT).show()
+            if (spendResult.spent > 0) {
+                Toast.makeText(context, context.getString(R.string.ticket_deducted_after_ten_minutes), Toast.LENGTH_SHORT).show()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("InFlightScreen", "Flight ticket update pending", error)
         }
     }
 
@@ -780,14 +794,14 @@ fun InFlightScreen(
     }
 
     // ?????轅붽틓???????????袁⑸즴筌?씛彛?????????ル???? ??????
-    LaunchedEffect(secondsElapsed, totalSeconds) {
-        if (secondsElapsed >= totalSeconds && totalSeconds > 0) {
+    LaunchedEffect(secondsElapsed, totalSeconds, isPaused) {
+        if (!awaitingServiceShutdownExit && !flightExitHandled && !isPaused && secondsElapsed >= totalSeconds && totalSeconds > 0) {
             if (hasServiceRuntimeState) {
                 awaitingServiceShutdownExit = true
             } else {
                 saveAndExit(
                     repository = repository,
-                    draft = draft,
+                    draft = draft.copy(flightId = sessionFlightId),
                     progress = 1f,
                     isCompleted = true,
                     startTime = System.currentTimeMillis() - (draft.estimatedMinutes * 60 * 1000),
@@ -1195,7 +1209,8 @@ private suspend fun saveAndExit(
         durationMinutes = durationMinutes,
         startTime = startTime,
         endTime = System.currentTimeMillis(),
-        isCompleted = isCompleted
+        isCompleted = isCompleted,
+        flightId = draft.flightId ?: UUID.randomUUID().toString()
     )
     repository.saveSession(session)
     onExit()

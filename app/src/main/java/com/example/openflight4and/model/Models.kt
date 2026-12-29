@@ -1,6 +1,7 @@
 package com.example.openflight4and.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.google.android.gms.maps.model.LatLng
 import kotlinx.serialization.Serializable
@@ -35,7 +36,7 @@ data class Airport(
 }
 
 // Room Database Entity for Flight Logs
-@Entity(tableName = "flight_sessions")
+@Entity(tableName = "flight_sessions", indices = [Index(value = ["flightId"], unique = true)])
 data class FlightSession(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val flightNumber: String,
@@ -50,7 +51,8 @@ data class FlightSession(
     val startTime: Long,
     val endTime: Long,
     val isCompleted: Boolean,
-    val notes: String? = null
+    val notes: String? = null,
+    val flightId: String? = null
 )
 
 // UI 에서 사용하는 임시 상태 홀더 (Draft)
@@ -64,7 +66,9 @@ data class FlightDraft(
     val seatNumber: String? = null,
     val focusCategory: String? = null,
     val status: String = "Scheduled",
-    val timeScale: Float = 1f
+    val timeScale: Float = 1f,
+    val walletOwner: String? = null,
+    val flightId: String? = null
 )
 
 fun generateFlightNumber(): String {

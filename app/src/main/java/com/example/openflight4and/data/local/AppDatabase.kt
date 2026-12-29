@@ -4,16 +4,19 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.openflight4and.model.FlightSession
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface FlightSessionDao {
-    @Insert
-    suspend fun insertSession(session: FlightSession)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSession(session: FlightSession): Long
 
     @Query("DELETE FROM flight_sessions")
     suspend fun deleteAllSessions()
@@ -34,11 +37,18 @@ interface FlightSessionDao {
     fun getTotalFocusMinutes(): Flow<Int?>
 }
 
-@Database(entities = [FlightSession::class], version = 1, exportSchema = false)
+@Database(entities = [FlightSession::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun flightSessionDao(): FlightSessionDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE flight_sessions ADD COLUMN flightId TEXT")
+                db.execSQL("CREATE UNIQUE INDEX index_flight_sessions_flightId ON flight_sessions(flightId)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -48,7 +58,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "openflight_db"
-                ).build()
+                ).addMigrations(MIGRATION_1_2).build()
                 INSTANCE = instance
                 instance
             }
