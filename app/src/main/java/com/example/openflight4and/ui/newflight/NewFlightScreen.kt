@@ -862,6 +862,7 @@ fun NewFlightScreen(
                     searchRadiusKm = searchRadiusKm,
                     onSearchRadiusChange = { viewModel.updateSearchRadius(it) },
                     displayedAirports = displayedAirports,
+                    airportLoadState = uiState.airportLoadState,
                     languageTag = languageTag,
                     onAirportClick = { airport ->
                         if (isSettingCurrentLocation || airport.iata != originIata) {
@@ -1114,6 +1115,7 @@ fun NewFlightScreen(
                 searchRadiusKm = searchRadiusKm,
                 onSearchRadiusChange = { viewModel.updateSearchRadius(it) },
                 displayedAirports = displayedAirports,
+                airportLoadState = uiState.airportLoadState,
                 languageTag = languageTag,
                 onAirportClick = { airport ->
                     if (isSettingCurrentLocation || airport.iata != originIata) {
@@ -1402,6 +1404,7 @@ private fun NewFlightLandscapePanel(
     searchRadiusKm: Int,
     onSearchRadiusChange: (Int) -> Unit,
     displayedAirports: List<Airport>,
+    airportLoadState: AirportLoadState,
     languageTag: String,
     onAirportClick: (Airport) -> Unit,
     isSandboxMode: Boolean,
@@ -1518,6 +1521,22 @@ private fun NewFlightLandscapePanel(
                     cursorColor = FlightPrimary
                 )
             )
+
+            when (val airportState = airportLoadState) {
+                AirportLoadState.Loading -> Text(
+                    text = stringResource(R.string.airports_loading),
+                    color = FlightGray,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                is AirportLoadState.Failed -> Text(
+                    text = stringResource(R.string.airports_load_failed, airportState.message),
+                    color = Color(0xFFFF8A80),
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                is AirportLoadState.Loaded -> Unit
+            }
 
             HorizontalDivider(
                 color = Color.White.copy(alpha = 0.1f),

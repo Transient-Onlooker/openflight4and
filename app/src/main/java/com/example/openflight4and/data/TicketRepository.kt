@@ -221,8 +221,11 @@ internal class TicketRepository(
                 val pendingDelta = if (requestUid == null) 0 else decodePendingEvents(
                     preferences[AppPreferenceKeys.KEY_PENDING_TICKET_EVENTS]
                 ).filter { it.ownerUid == requestUid }.sumOf { it.delta }
-                val updatedBalance = response.ticketCount?.plus(pendingDelta)
-                    ?: ((preferences[balanceKey] ?: 0) + rewardAmount)
+                val updatedBalance = if (requestUid == null) {
+                    (preferences[balanceKey] ?: 0) + rewardAmount
+                } else {
+                    requireNotNull(response.ticketCount) + pendingDelta
+                }
                 preferences[balanceKey] = updatedBalance
                 if (!alreadyRecorded) {
                     preferences[historyKey] = appendHistoryEntry(

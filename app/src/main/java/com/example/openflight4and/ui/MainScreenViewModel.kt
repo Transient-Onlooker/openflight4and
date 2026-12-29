@@ -57,6 +57,8 @@ class MainScreenViewModel(
     private val isFlightServiceRunning: () -> Boolean = { FlightService.isServiceRunning() }
 ) : ViewModel() {
 
+    private var restoredLaunchOriginIata: String? = null
+
     private val fallbackOrigin = initialAirports.find { it.iata == "ICN" }
         ?: initialAirports.firstOrNull() ?: Airport(
             iata = "ICN",
@@ -95,7 +97,9 @@ class MainScreenViewModel(
                     val updatedDraft = when {
                         currentLocation != null && state.currentDraft.origin.iata != currentLocation.iata ->
                             state.currentDraft.copy(origin = currentLocation)
-                        currentLocation == null && state.currentDraft.origin.iata != defaultOrigin.iata ->
+                        currentLocation == null &&
+                            restoredLaunchOriginIata != state.currentDraft.origin.iata &&
+                            state.currentDraft.origin != defaultOrigin ->
                             state.currentDraft.copy(origin = defaultOrigin)
                         else -> state.currentDraft
                     }
@@ -123,6 +127,7 @@ class MainScreenViewModel(
     }
 
     fun prepareNewFlight() {
+        restoredLaunchOriginIata = null
         _uiState.update { state ->
             state.copy(
                 currentDraft = FlightDraft(
@@ -252,6 +257,10 @@ class MainScreenViewModel(
         val distanceKm = destination
             ?.let { estimateFlight(origin, it).first }
             ?: state.currentDraft.distanceKm
+
+        if (launchRequest.originIata != null && origin.iata == launchRequest.originIata) {
+            restoredLaunchOriginIata = origin.iata
+        }
 
         _uiState.update {
             it.copy(

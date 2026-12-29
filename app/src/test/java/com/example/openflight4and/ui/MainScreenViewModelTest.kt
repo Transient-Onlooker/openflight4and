@@ -192,6 +192,20 @@ class MainScreenViewModelTest {
     }
 
     @Test
+    fun airportLoadCompletionReplacesBootstrapOriginWithLoadedAirportMetadata() = runTest {
+        val repository = FakeAppRepository().apply {
+            airports.value = AirportLoadState.Loading
+        }
+        val viewModel = MainScreenViewModel(repository, startFlightService = { _, _ -> })
+
+        assertEquals("ICN", viewModel.uiState.value.currentDraft.origin.iata)
+        repository.airports.value = AirportLoadState.Loaded(listOf(TestAirports.icn))
+        advanceUntilIdle()
+
+        assertEquals(TestAirports.icn, viewModel.uiState.value.currentDraft.origin)
+    }
+
+    @Test
     fun inflightLaunchRequest_waitsForAirportsBeforeResolvingIataCodes() = runTest {
         val repository = FakeAppRepository(listOf(TestAirports.icn, TestAirports.hnd)).apply {
             airports.value = AirportLoadState.Loading
@@ -199,13 +213,15 @@ class MainScreenViewModelTest {
         val viewModel = MainScreenViewModel(
             repository = repository,
             startFlightService = { _, _ -> },
-            estimateFlight = { _, _ -> 1200 to 115 },
+            estimateFlight = { origin, destination ->
+                if (origin.iata == "HND" && destination.iata == "ICN") 6543 to 520 else 1200 to 115
+            },
             isFlightServiceRunning = { true }
         )
 
         val handling = backgroundScope.async {
             viewModel.handleInflightLaunchRequest(
-                InFlightLaunchRequest("ICN", "HND", 115)
+                InFlightLaunchRequest("HND", "ICN", 115)
             )
         }
         runCurrent()
@@ -215,9 +231,10 @@ class MainScreenViewModelTest {
         advanceUntilIdle()
 
         assertTrue(handling.await())
-        assertEquals("ICN", viewModel.uiState.value.currentDraft.origin.iata)
-        assertEquals("HND", viewModel.uiState.value.currentDraft.destination?.iata)
+        assertEquals("HND", viewModel.uiState.value.currentDraft.origin.iata)
+        assertEquals("ICN", viewModel.uiState.value.currentDraft.destination?.iata)
         assertEquals(115, viewModel.uiState.value.currentDraft.estimatedMinutes)
+        assertEquals(6543, viewModel.uiState.value.currentDraft.distanceKm)
     }
 
     @Test

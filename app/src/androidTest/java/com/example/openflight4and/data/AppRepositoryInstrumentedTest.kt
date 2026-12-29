@@ -232,6 +232,17 @@ class AppRepositoryInstrumentedTest {
     }
 
     @Test
+    fun anonymousRedeemAddsRewardToExistingWalletWhenResponseHasTicketCount() = runBlocking {
+        store.edit { it[AppPreferenceKeys.walletBalance("signed_out_local")] = 3 }
+        redeemResponse = { """{"ok":true,"rewardAmount":10,"ticketCount":10}""" }
+
+        assertTrue(tickets.redeemCode("test_code") is RedeemCodeResult.Success)
+
+        assertEquals(13, tickets.flightTickets.first())
+        assertEquals(13, tickets.ticketHistory.first().first().balanceAfter)
+    }
+
+    @Test
     fun signedOutWalletAllowsOneCheckInAndOneSpend() = runBlocking {
         assertFalse(tickets.canStartFlight().success)
         assertTrue(tickets.claimDailyCheckIn() is DailyCheckInResult.Success)
@@ -401,10 +412,8 @@ class AppRepositoryInstrumentedTest {
         val responseStarted = CompletableDeferred<Unit>()
         val releaseResponse = CompletableDeferred<Unit>()
         redeemResponse = {
-            runBlocking {
-                responseStarted.complete(Unit)
-                releaseResponse.await()
-            }
+            responseStarted.complete(Unit)
+            releaseResponse.await()
             """{"ok":true,"rewardAmount":5,"ticketCount":88}"""
         }
         withTimeout(5_000) {
